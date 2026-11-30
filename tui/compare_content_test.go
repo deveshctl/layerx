@@ -49,14 +49,14 @@ func (r *compareContentResolver) NewExtractor() image.Extractor { return r.extra
 func TestCompareContentBoundedAndPinned(t *testing.T) {
 	inputs := [2]image.CompareInput{}
 	results := [2]image.CompareImage{}
-	data := [2]string{"same\nold\nend", "same\nnew\nend"}
+	data := [2]string{"same\nold\nend\n", "same\nnew\nend\n"}
 	for side := range inputs {
 		ex := &compareContentExtractor{data: []byte(data[side])}
 		inputs[side] = image.CompareInput{Ref: "mutable:tag", Resolver: &compareContentResolver{digest: "sha256:pinned", extractor: ex}}
 		results[side] = image.CompareImage{Digest: "sha256:pinned", Analysis: &image.Analysis{Layers: []image.Layer{{}}}}
 	}
-	d := image.FileDiff{Path: "/file", DiffType: image.Modified, ChangeReason: "size"}
-	before, after := &image.FileNode{Size: int64(len(data[0]))}, &image.FileNode{Size: int64(len(data[1]))}
+	d := image.FileDiff{Path: "/file", DiffType: image.Modified, ChangeReason: "mode"}
+	before, after := &image.FileNode{Size: int64(len(data[0])), Mode: 0o644}, &image.FileNode{Size: int64(len(data[1])), Mode: 0o600}
 	content, err := loadCompareContent(t.Context(), d, before, after, inputs, results)
 	require.Empty(t, err)
 	require.Len(t, content.rows, 3)
@@ -101,11 +101,12 @@ func TestCompareContentLineLimit(t *testing.T) {
 			if !trailingNewline {
 				data = strings.TrimSuffix(data, "\n")
 			}
-			_, err := compareContentLines([]byte(data))
+			lines, err := compareContentLines([]byte(data))
 			if count > compareContentMaxLines {
 				assert.ErrorContains(t, err, "lines")
 			} else {
 				assert.NoError(t, err, "lines=%d trailing newline=%t", count, trailingNewline)
+				assert.Len(t, lines, count)
 			}
 		}
 	}
@@ -116,6 +117,7 @@ func TestCompareContentLineEndings(t *testing.T) {
 		t.Run(strconv.Quote(ending), func(t *testing.T) {
 			rows, err := compareContentDiff([]byte("same"+ending+"end"+ending), []byte("same\nend\n"))
 			require.NoError(t, err)
+			require.Len(t, rows, 2)
 			for _, row := range rows {
 				assert.Equal(t, row.before, row.after)
 				assert.NotZero(t, row.beforeLine)
@@ -127,15 +129,18 @@ func TestCompareContentLineEndings(t *testing.T) {
 			assert.ErrorContains(t, err, "lines")
 		})
 	}
+	before, after := []byte("same\r\n"), []byte("same\n")
+	inputs, results := inspectionInputs([2][]byte{before, after})
+	d := image.FileDiff{Path: "/file", DiffType: image.Modified, ChangeReason: "size"}
+	content, err := loadCompareContent(t.Context(), d, &image.FileNode{Size: int64(len(before))}, &image.FileNode{Size: int64(len(after))}, inputs, results)
+	require.Empty(t, err)
+	assert.Contains(t, content.note, "Line endings differ")
+	assert.Empty(t, content.rows)
 }
 
 func TestCompareContentMetadataAndModalLifecycle(t *testing.T) {
 	d := image.FileDiff{Path: "/link", DiffType: image.Modified, ChangeReason: "linkname"}
 	content, err := loadCompareContent(t.Context(), d, &image.FileNode{Linkname: "/target"}, &image.FileNode{}, [2]image.CompareInput{}, [2]image.CompareImage{})
-	require.Empty(t, err)
-	assert.Contains(t, content.note, "Metadata changed")
-	d.ChangeReason = "size,linkname"
-	content, err = loadCompareContent(t.Context(), d, &image.FileNode{Linkname: "/target"}, &image.FileNode{}, [2]image.CompareInput{}, [2]image.CompareImage{})
 	require.Empty(t, err)
 	assert.Contains(t, content.note, "link or non-regular")
 	m := compareModel{keys: defaultKeys(), theme: themeFor(""), width: 25, height: 7, contentOpen: true, contentRequest: 2, content: content}

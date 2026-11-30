@@ -111,12 +111,14 @@ root-level files form their own group. Totals cover changed files only, not
 whole directory sizes. `Esc` clears the directory scope.
 
 Press `1` for layer pairs, `2` for all changed files, or `3` for the overview;
-`Tab` cycles through these views. Files initially rank by absolute byte change.
+`Tab` cycles through these views. Press `c` in Overview or Layers for checks.
+Files initially rank by absolute byte change.
 `/` searches paths, `s` cycles path/growth/shrink/impact ranking, `m` shows metadata, and `Enter`
 opens file details without reading its contents. Press `d` or `v` in the file
-list to request a text diff. Inside a file, `1` selects Diff, `2` Before,
-`3` After and `4` Details. Before and After read only the selected image and
-do not compute a diff. Text already read for the open file is reused when
+list to request a text diff. Use `p` to compare an exact path, including
+same-size edits absent from the file list. Inside a file, `1` selects Diff,
+`2` Before, `3` After and `4` Details. Before and After read only the selected
+image and do not compute a diff. Text already read for the open file is reused when
 switching modes, and released when the file is closed. Use `n`/`N` in a diff
 to jump between changed sections. All text modes use the limits below.
 Binary files, links and files above the text limit retain
@@ -138,8 +140,9 @@ Same-size content changes can be absent from the file list. “Checks passed”
 refers to the regression checks and configured budgets.
 
 Press `?` for contextual help, `Esc` to return from file details, and `q` to
-leave the browser. Exiting preserves the comparison exit code without printing
-a report. Interactive mode cannot be combined with `--mode`, `--top`, or
+leave the browser. `Ctrl+C` cancels loading or exits immediately. Once the
+results are displayed, exiting preserves the comparison exit code without
+printing a report. Interactive mode cannot be combined with `--mode`, `--top`, or
 JSON/Markdown output.
 
 The default compact report ranks changes by absolute byte impact and omits

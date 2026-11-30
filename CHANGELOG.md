@@ -13,11 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional image-size and growth budgets in `.layerx.yaml`, with CI baseline checks and JSON/Markdown check reports.
 
 ### Fixed
+- Fix platform-pinned Docker comparisons and keep layer rows visible in short terminals.
+- Keep text previews tied to the analyzed image, show equal-size text edits on request, and preserve comparison results when exiting.
+- Reject archives with missing config blobs even with a warm cache, and report invalid cache directories promptly.
 - Interactive Compare now explains waste and platform differences, keeps checks and layer details available in narrow terminals, and supports exact-path text comparisons without clearing filters.
 - Updated to Go 1.27.4 for standard library security fixes.
 - Go patch releases get their own update PRs so security fixes can land between monthly dependency updates.
 - Fix shifted comparison help keys and text line endings, reduce extraction memory use, and improve Windows cache and JSON export reliability.
-- Keep comparison content tied to the analyzed image, accept 1,500-line text files, reject incomplete archives with cached analyses, and restore the terminal on hangup.
+- Accept 1,500-line text files, reject archives with missing layers even with a warm cache, and restore the terminal on hangup.
 - Keep large interactive comparisons responsive, reuse Docker exports for file previews, and make long paths and preview failures easier to inspect.
 - Avoid intermittent comparison cache warnings when both images share a digest on Windows.
 - Reject empty YAML size limits instead of silently skipping their checks.

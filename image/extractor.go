@@ -133,7 +133,7 @@ func processContent(path string, data []byte, totalSize int64) *FileContent {
 
 type DockerExtractor struct {
 	cli      client.APIClient
-	saveOpts func(context.Context, string) []client.ImageSaveOption
+	saveArgs func(context.Context, string) (string, []client.ImageSaveOption)
 }
 
 func NewDockerExtractor(cli client.APIClient) *DockerExtractor {
@@ -394,11 +394,12 @@ func (e *DockerExtractor) loadLayerSource(ctx context.Context, imageRef string, 
 }
 
 func (e *DockerExtractor) spoolImage(ctx context.Context, imageRef string) (*os.File, func(), error) {
+	exportRef := imageRef
 	var opts []client.ImageSaveOption
-	if e.saveOpts != nil {
-		opts = e.saveOpts(ctx, imageRef)
+	if e.saveArgs != nil {
+		exportRef, opts = e.saveArgs(ctx, imageRef)
 	}
-	rc, err := e.cli.ImageSave(ctx, []string{imageRef}, opts...)
+	rc, err := e.cli.ImageSave(ctx, []string{exportRef}, opts...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to export image %s: %w", imageRef, err)
 	}

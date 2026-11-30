@@ -689,22 +689,17 @@ func ListCache(root string) ([]CacheEntry, []string, error) {
 	return out, nil, nil
 }
 
-// Opening first distinguishes a missing root from a regular file on Windows,
-// where os.ReadDir can report both cases as ERROR_PATH_NOT_FOUND.
+// Stat distinguishes a missing root from a non-directory on Windows without
+// opening a special file such as a named pipe.
 func readCacheRoot(root string) ([]os.DirEntry, error) {
-	f, err := os.Open(root)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
+	info, err := os.Stat(root)
 	if err != nil {
 		return nil, err
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("cache root %q is not a directory", root)
 	}
-	return f.ReadDir(-1)
+	return os.ReadDir(root)
 }
 
 // PruneCache applies opts and returns what it did. Best-effort: a

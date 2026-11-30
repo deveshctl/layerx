@@ -264,16 +264,23 @@ func (m compareModel) workspaceFiles(page int) []string {
 	if m.fileDirectory != "" {
 		title = compareTextLine(m.fileDirectory)
 	}
-	left := []string{m.workspaceTitle(title), styleWithFg(m.theme.MetaDim).Render(sortNames[m.fileSort] + "   ·   s change ranking"), ""}
-	if m.fileFiltering || m.fileFilter != "" {
-		left[1] = m.compareFilterLabel()
-	}
-	if m.fileIndex == nil {
-		left[2] = "Indexing file details…"
-	}
 	width := (m.width - 5) * 3 / 5
 	if m.width < 96 {
 		width = m.width
+	}
+	left := []string{m.workspaceTitle(title), styleWithFg(m.theme.MetaDim).Render(sortNames[m.fileSort] + " · s ranking · m metadata"), ""}
+	if m.fileFiltering || m.fileFilter != "" {
+		left[1] = m.compareFilterLabel(width)
+	}
+	var metadata []string
+	if m.fileIndex == nil {
+		left[2] = "Indexing file details…"
+	} else if m.fileMetadata && m.fileCount() > 0 {
+		path := m.fileDiffAt(m.fileCursor).Path
+		metadata = []string{"Before  " + compareFileMeta(m.fileIndex.before[path]), "After   " + compareFileMeta(m.fileIndex.after[path])}
+		if m.width < 96 {
+			left = append(left[:2], metadata...)
+		}
 	}
 	for i := m.fileOffset; i < min(m.fileCount(), m.fileOffset+page); i++ {
 		d := m.fileDiffAt(i)
@@ -298,12 +305,12 @@ func (m compareModel) workspaceFiles(page int) []string {
 		} else {
 			right = append(right, strings.Split(ansi.Wrap(compareTextLine(d.Path), rightWidth, "/"), "\n")...)
 		}
+		if len(metadata) > 0 {
+			right = append(right, metadata...)
+		}
 		right = append(right, "", "Before   "+sizebudget.Format(d.BeforeSize), "After    "+sizebudget.Format(d.AfterSize), "Change   "+m.compareDelta(d.SizeDelta), "")
 		if d.ChangeReason != "" {
 			right = append(right, "Changed: "+compareTextLine(d.ChangeReason), "")
-		}
-		if m.fileMetadata && m.fileIndex != nil {
-			right = append(right, "Before  "+compareFileMeta(m.fileIndex.before[d.Path]), "After   "+compareFileMeta(m.fileIndex.after[d.Path]), "")
 		}
 		if m.fileIndex != nil {
 			node := m.fileIndex.after[d.Path]

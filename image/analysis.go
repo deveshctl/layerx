@@ -37,7 +37,7 @@ type AnalyzeOptions struct {
 	// requested via --platform (e.g. "linux/arm64"). When non-empty it is
 	// appended to the cache key so that analyses for different platforms of
 	// the same image digest never share a cache entry. Empty = no platform
-	// pin; the behaviour is identical to before this field was added.
+	// override. Docker-style resolvers supply their own pin when omitted.
 	Platform    string
 	compareOnly bool
 }
@@ -71,6 +71,9 @@ func AnalyzeWithProgress(ctx context.Context, resolver Resolver, imageRef string
 func AnalyzeWithOptions(ctx context.Context, resolver Resolver, imageRef string, opts AnalyzeOptions) (*Analysis, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if docker, ok := resolver.(*DockerResolver); ok && opts.Platform == "" {
+		opts.Platform = FormatPlatform(docker.platform)
 	}
 	cacheRoot := opts.CacheRoot
 	if cacheRoot == "" {

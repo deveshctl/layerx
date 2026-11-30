@@ -64,7 +64,9 @@ func TestCompareLargeFileDetailsWithoutExtraction(t *testing.T) {
 }
 
 func TestCompareMetadataJumpUsesCorrectSide(t *testing.T) {
-	m := compareModel{keys: defaultKeys(), contentOpen: true, fileView: true, content: &compareContent{path: "/bin/app", note: "binary"}, fileIndex: &compareFileIndex{before: map[string]*image.FileNode{"/bin/app": {IntroducedInLayer: 2}}}, result: &image.CompareResult{LayerDiffs: []image.LayerDiff{{BeforeIndex: 0, AfterIndex: 2}, {BeforeIndex: 2, AfterIndex: -1}}}, width: 120, height: 24}
+	content := newCompareDetails("/bin/app", &image.FileNode{IntroducedInLayer: 2}, nil, [2]image.CompareImage{})
+	content.note = "binary"
+	m := compareModel{keys: defaultKeys(), contentOpen: true, fileView: true, content: content, result: &image.CompareResult{LayerDiffs: []image.LayerDiff{{BeforeIndex: 0, AfterIndex: 2}, {BeforeIndex: 2, AfterIndex: -1}}}, width: 120, height: 24}
 	next, _ := m.Update(tea.KeyPressMsg{Code: 'l'})
 	m = next.(compareModel)
 	assert.False(t, m.contentOpen)

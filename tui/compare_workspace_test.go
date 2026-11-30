@@ -48,6 +48,23 @@ func TestCompareWorkspaceExplainsRegressionAndEscapesRefs(t *testing.T) {
 	assert.NotContains(t, out, "\x1b[2J")
 }
 
+func TestCompareWorkspaceShowsMetadataAtSingleColumnWidth(t *testing.T) {
+	diffs := []image.FileDiff{{Path: "/app/config", DiffType: image.Modified, ChangeReason: "uid"}}
+	index := buildCompareFileIndex(t.Context(), diffs, [2]image.CompareImage{})().(compareFileIndexMsg).index
+	index.before[diffs[0].Path] = &image.FileNode{UID: 41}
+	index.after[diffs[0].Path] = &image.FileNode{UID: 42}
+	for _, size := range [][2]int{{80, 24}, {100, 20}, {124, 32}} {
+		m := compareModel{result: &image.CompareResult{FileDiffs: diffs}, fileIndex: index, fileView: true,
+			theme: themeFor(""), keys: defaultKeys(), width: size[0], height: size[1]}
+		assert.NotContains(t, ansi.Strip(m.View().Content), "uid:42")
+		next, _ := m.Update(tea.KeyPressMsg{Code: 'm'})
+		out := ansi.Strip(next.View().Content)
+		assert.Contains(t, out, "uid:41", "width %d", size[0])
+		assert.Contains(t, out, "uid:42", "width %d", size[0])
+		assert.Contains(t, out, diffs[0].Path)
+	}
+}
+
 func TestCompareKeepsEvidenceAvailableAtSplitPaneWidths(t *testing.T) {
 	r := &image.CompareResult{
 		Before:     image.ImageSummary{ImageRef: "/long/common/directory/for/images/old.tar", Platform: "linux/amd64"},

@@ -91,7 +91,8 @@ Interactive keys:
   Enter            open file or build step details, or investigate a directory
   d, v             compare selected file text
   p                compare text at an exact path in Files
-  c, w             inspect checks or waste changes in Overview
+  c                inspect checks in Overview or Layers
+  w                inspect waste changes in Overview
   1/2/3/4          inside file: Diff, Before, After, Details
   /, s, m          filter paths, change file ranking, toggle metadata
   h/l, left/right  scroll text; l opens the origin layer in metadata details

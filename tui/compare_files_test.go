@@ -180,4 +180,7 @@ func TestCompareFilterPasteAndHelpViewport(t *testing.T) {
 	m.rebuildFileFilter()
 	assert.Contains(t, ansi.Strip(m.View().Content), "No matching paths")
 	assert.Contains(t, ansi.Strip(m.View().Content), "Ctrl+C")
+	m.fileFilter = strings.Repeat("/nested", 10) + "/latest"
+	m.rebuildFileFilter()
+	assert.Contains(t, ansi.Strip(m.View().Content), "/latest█")
 }

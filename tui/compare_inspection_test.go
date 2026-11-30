@@ -188,7 +188,7 @@ func TestCompareExactPathFindsSameSizeEditAndKeepsFilter(t *testing.T) {
 		tree.Root.AddChild(&image.FileNode{Name: "config", Path: "/config", Size: 3})
 		result.Analysis.StackedTrees = []*image.FileTree{tree}
 	}
-	m := compareModel{result: &image.CompareResult{}, fileView: true, fileFilter: "previous-filter", keys: defaultKeys(),
+	m := compareModel{result: &image.CompareResult{LayerDiffs: []image.LayerDiff{{BeforeIndex: -1, AfterIndex: 0}}}, fileView: true, fileFilter: "previous-filter", keys: defaultKeys(),
 		session: &compareSession{ctx: t.Context(), inputs: inputs, results: results}, theme: themeFor(""), width: 100, height: 24}
 	press := func(msg tea.Msg) tea.Cmd {
 		next, cmd := m.Update(msg)
@@ -205,9 +205,16 @@ func TestCompareExactPathFindsSameSizeEditAndKeepsFilter(t *testing.T) {
 	out := ansi.Strip(m.View().Content)
 	assert.Contains(t, out, "abc")
 	assert.Contains(t, out, "xyz")
-	press(tea.KeyPressMsg{Code: tea.KeyEscape})
+	assert.Nil(t, press(tea.KeyPressMsg{Code: '4'}))
+	assert.Contains(t, ansi.Strip(m.View().Content), "Origin layer #1")
+	press(tea.WindowSizeMsg{Width: 50, Height: 16})
+	assert.Contains(t, ansi.Strip(m.View().Content), "l origin")
+	press(tea.KeyPressMsg{Code: 'l'})
+	assert.False(t, m.contentOpen)
+	assert.False(t, m.fileView)
 	assert.Equal(t, "previous-filter", m.fileFilter)
 	assert.Empty(t, m.contentPath)
+	press(tea.KeyPressMsg{Code: '2'})
 	press(tea.KeyPressMsg{Code: 'p'})
 	press(tea.PasteMsg{Content: "/missing"})
 	assert.Nil(t, press(tea.KeyPressMsg{Code: tea.KeyEnter}))

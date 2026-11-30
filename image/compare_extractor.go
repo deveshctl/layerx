@@ -19,9 +19,15 @@ type CompareExtractor interface {
 
 func (r *DockerResolver) NewCompareExtractor(sourceRef string) CompareExtractor {
 	return &compareDockerExtractor{
-		DockerExtractor: &DockerExtractor{cli: r.cli, saveOpts: func(ctx context.Context, _ string) []client.ImageSaveOption {
-			// The immutable export ID must use the original reference's platform policy.
-			return r.imageSaveOpts(ctx, sourceRef)
+		DockerExtractor: &DockerExtractor{cli: r.cli, saveArgs: func(ctx context.Context, imageRef string) (string, []client.ImageSaveOption) {
+			r.pinMu.Lock()
+			pin := r.pin
+			r.pinMu.Unlock()
+			if pin.digest != "" && imageRef == pin.digest {
+				return pin.exportRef, pin.saveOpts
+			}
+			// An immutable ID still uses the original reference's platform policy.
+			return imageRef, r.imageSaveOpts(ctx, sourceRef)
 		}},
 		gate: make(chan struct{}, 1),
 	}

@@ -190,7 +190,7 @@ func (m compareModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.contentCancel != nil {
 				m.contentCancel()
 			}
-			if m.session != nil {
+			if m.session != nil && m.result == nil {
 				m.session.cancel()
 			}
 			return m, tea.Quit
@@ -270,10 +270,12 @@ func (m compareModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.fileView = true
 				return m, nil
 			}
+			if msg.Code == 'c' && !m.fileView {
+				m.evidence, m.guideOffset = "Comparison checks", 0
+				return m, nil
+			}
 			if m.overview {
 				switch {
-				case msg.Code == 'c':
-					m.evidence, m.guideOffset = "Comparison checks", 0
 				case msg.Code == 'w' && len(m.result.WasteDiffs) > 0:
 					m.evidence, m.guideOffset = "Waste changes", 0
 				case msg.Code == tea.KeyEnter:
@@ -439,6 +441,11 @@ func (m compareModel) View() tea.View {
 	}
 	refs := m.compareRefs()
 	tabs := "3 Overview   1 Layers   2 Files"
+	separator := "   │   "
+	if width < 64 {
+		tabs = "3 Overview 1 Layers 2 Files"
+		separator = " │ "
+	}
 	selected := "1 Layers"
 	if m.overview {
 		selected = "3 Overview"
@@ -457,12 +464,26 @@ func (m compareModel) View() tea.View {
 		tabs = m.evidence + " · Esc back"
 	}
 	if m.result != nil {
-		tabs += "   │   " + m.compareStatus(m.comparisonVerdict())
+		verdict := m.comparisonVerdict()
+		if ansi.StringWidth(tabs+separator+verdict) > width {
+			switch verdict {
+			case "REGRESSION":
+				verdict = "FAIL"
+			case "CHECK ERROR":
+				verdict = "ERR"
+			default:
+				verdict = "PASS"
+			}
+		}
+		tabs += separator + m.compareStatus(verdict)
+	}
+	if width >= 64 {
+		tabs += separator + "? guide"
 	}
 	header := []string{
 		styleWithFg(m.theme.FileName).Render("A · Before  " + compareImageRef(refs[0], width-12)),
 		styleWithFg(m.theme.FileName).Render("B · After   " + compareImageRef(refs[1], width-12)),
-		tabs + "   │   ? guide",
+		tabs,
 	}
 	if m.result != nil {
 		for i, platform := range []string{m.result.Before.Platform, m.result.After.Platform} {
@@ -608,7 +629,7 @@ func (m compareModel) browserView() tea.View {
 		"Verdict: " + m.compareStatus(verdict),
 		fmt.Sprintf("Layer tar %s → %s (%s)   Layers %d → %d (%+d)", sizebudget.Format(r.Before.UncompressedSize), sizebudget.Format(r.After.UncompressedSize), m.compareDelta(r.After.UncompressedSize-r.Before.UncompressedSize), r.Before.LayerCount, r.After.LayerCount, r.After.LayerCount-r.Before.LayerCount),
 		fmt.Sprintf("Efficiency %.1f%% → %.1f%% (%+.1f points)   Waste %s → %s (%s)", r.BeforeEfficiency.Score*100, r.AfterEfficiency.Score*100, r.AfterEfficiency.ScoreDelta*100, sizebudget.Format(r.BeforeEfficiency.WastedBytes), sizebudget.Format(r.AfterEfficiency.WastedBytes), m.compareDelta(r.AfterEfficiency.WastedBytesDelta)),
-		"Press 2 to investigate files; 3 returns to the overview; ? explains layer matching.",
+		"2 Files · 3 Overview · c Checks · ? Guide",
 	}
 	for _, check := range m.checks {
 		status := "PASS"
@@ -623,11 +644,13 @@ func (m compareModel) browserView() tea.View {
 	if m.help {
 		lines = append(lines, "Ctrl+u/d half page; g/G ends; shared DiffID = identical; command match? = heuristic; pairs follow B order")
 	}
+	// Leave space for the column heading, selected row, its details, and footer.
+	lines = lines[:min(len(lines), max(0, m.height-4))]
 	wide := m.width >= 72
-	if wide {
+	if wide && m.height >= 3 {
 		column := max(12, (m.width-36)/2)
 		lines = append(lines, fmt.Sprintf("  %-*s %-*s Match", column, "Image A", column, "Image B")+"        Δ layer tar")
-	} else {
+	} else if m.height >= 3 {
 		lines = append(lines, "  A ↔ B  | match | size delta")
 	}
 	if len(r.LayerDiffs) == 0 {
@@ -782,6 +805,7 @@ func compareColumn(text string, width int) string {
 func (m compareModel) compareFooter(width int) string {
 	var hints []statusHint
 	right := ""
+	originAvailable := m.contentOpen && !m.guideOpen && m.content != nil && m.content.note != "" && m.contentOriginRow() >= 0
 	switch {
 	case m.result == nil:
 		hints = []statusHint{{"q", "cancel"}, {"Ctrl+C", "cancel"}}
@@ -795,7 +819,15 @@ func (m compareModel) compareFooter(width int) string {
 		count := m.compareOverlayRows()
 		right = fmt.Sprintf("%d/%d guide", min(m.guideOffset+m.compareOverlayPage(), count), count)
 	case m.contentOpen:
-		hints = []statusHint{{"Esc", "files"}, {"1/2/3/4", "views"}, {"?", "guide"}}
+		hints = []statusHint{{"Esc", "files"}}
+		if originAvailable {
+			label := "origin layer"
+			if width < 64 {
+				label = "origin"
+			}
+			hints = append(hints, statusHint{"l", label})
+		}
+		hints = append(hints, statusHint{"1/2/3/4", "views"}, statusHint{"?", "guide"})
 		if m.content == nil {
 			right = "Loading file"
 			if m.contentError != "" {
@@ -807,9 +839,6 @@ func (m compareModel) compareFooter(width int) string {
 				right = "Preview unavailable"
 			}
 			hints = append(hints, statusHint{"↑↓", "scroll"})
-			if m.contentOriginRow() >= 0 {
-				hints = append(hints, statusHint{"l", "origin layer"})
-			}
 		} else {
 			hints = append(hints, statusHint{"↑↓", "move"}, statusHint{"h/l", "scroll"}, statusHint{"PgUp/PgDn", "page"})
 			if m.contentMode == compareModeDiff {
@@ -838,7 +867,7 @@ func (m compareModel) compareFooter(width int) string {
 		}
 		right = fmt.Sprintf("%d/%d files", min(m.fileCursor+1, m.fileCount()), m.fileCount())
 	default:
-		hints = []statusHint{{"Enter", "build step"}, {"↑↓", "move"}, {"?", "guide"}, {"Tab", "views"}}
+		hints = []statusHint{{"Enter", "build step"}, {"↑↓", "move"}, {"c", "checks"}, {"?", "guide"}, {"Tab", "views"}}
 		right = fmt.Sprintf("%d/%d pairs", min(m.cursor+1, len(m.result.LayerDiffs)), len(m.result.LayerDiffs))
 	}
 	if width < 40 {
@@ -848,6 +877,8 @@ func (m compareModel) compareFooter(width int) string {
 			hints = []statusHint{{"Esc", "clear"}, {"Ctrl+C", "exit"}}
 		case m.pathEditing:
 			hints = []statusHint{{"Enter", "compare"}, {"Esc", "cancel"}}
+		case originAvailable:
+			hints = []statusHint{{"Esc", "files"}, {"l", "origin"}}
 		case m.contentOpen || m.guideOpen || m.evidence != "":
 			hints = []statusHint{{"Esc", "back"}, {"Ctrl+C", "exit"}}
 		case m.result == nil:

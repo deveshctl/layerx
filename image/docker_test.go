@@ -1051,9 +1051,9 @@ func TestEnsureImage_PlatformMissing_ContainerdStore_NotMisclassifiedAsImageNotF
 	require.ErrorAs(t, err, &pe, "platform-miss must surface as ErrPlatformNotInImage, not ErrImageNotFound")
 	assert.Equal(t, "linux/arm64dd", pe.Requested)
 	assert.Equal(t, []string{"linux/amd64", "linux/arm64"}, pe.Available)
-	// One scoped local probe, then one manifest enumeration after the pull
-	// fails. No additional unscoped existence probe is needed.
-	assert.Equal(t, 2, inspectCalls)
+	// Parent and variant probes run before the pull. Only manifest
+	// enumeration follows the platform-specific pull failure.
+	assert.Equal(t, 3, inspectCalls)
 
 }
 

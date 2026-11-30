@@ -215,7 +215,7 @@ func (m compareModel) fileBrowserView() tea.View {
 		lines = append(lines, "Directory: "+strconv.Quote(m.fileDirectory)+" · Esc shows all files")
 	}
 	if m.fileFiltering || m.fileFilter != "" {
-		lines = append(lines, m.compareFilterLabel())
+		lines = append(lines, m.compareFilterLabel(m.width))
 	}
 	if m.fileHelp {
 		lines = append(lines, "Enter details; d/v inspects text; Tab/1/2 switches views; s cycles ranking; m shows metadata; ? closes help.")
@@ -275,12 +275,8 @@ func (m compareModel) fileBrowserView() tea.View {
 	return m.finalCompareView(strings.Join(lines, "\n"))
 }
 
-func (m compareModel) compareFilterLabel() string {
-	action := "Esc clear"
-	if m.fileFiltering {
-		action = "Enter apply · " + action
-	}
-	return "Filter: " + compareTextLine(m.fileFilter) + "   " + action
+func (m compareModel) compareFilterLabel(width int) string {
+	return renderQueryBar(newThemeStyles(m.theme), compareTextLine(m.fileFilter), m.fileFiltering, "", "   Esc clear", width)
 }
 
 func compareFileMeta(n *image.FileNode) string {

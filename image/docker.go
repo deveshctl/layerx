@@ -32,19 +32,9 @@ func WithClient(cli client.APIClient) Option {
 //
 // The platform flows into ImagePull (so the right manifest is fetched on a
 // cold pull), ImageSave (so only the requested variant is exported on a
-// multi-platform image store), and ImageInspect (for the digest read used
-// as the cache key). Pull requires API 1.32, save requires API 1.48, and the
-// inspect-side platform option requires API 1.49 (the moby client gates it
-// with requiresVersion and returns an error on older daemons).
-//
-// Cache-key invariant: AnalyzeWithOptions keys cache entries by ImageID,
-// which on API 1.49+ daemons returns the platform-specific image config
-// digest when WithPlatform is set. Different platforms therefore land in
-// different cache directories — `layerx nginx --platform linux/amd64` and
-// `layerx nginx --platform linux/arm64` cannot collide on cache. On older
-// daemons the inspect call errors out (requiresVersion 1.49), digestErr is
-// non-nil, and AnalyzeWithOptions skips the cache entirely. Either way,
-// platform-mismatched entries cannot share a cache slot.
+// multi-platform image store), and ImageInspect (to check local availability
+// and select the cache identity). Platform-scoped save works from API 1.48,
+// one version earlier than platform-scoped inspect.
 func WithPlatform(p *ocispec.Platform) Option {
 	return func(r *DockerResolver) { r.platform = p }
 }
@@ -68,12 +58,10 @@ func WithHostTag(host string) Option {
 }
 
 type DockerResolver struct {
-	// Keep the export platform when comparison content is opened by immutable ID.
-	pinnedRef      string
-	pinnedSaveOpts []client.ImageSaveOption
-	pinMu          sync.Mutex
-	cli            client.APIClient
-	platform       *ocispec.Platform
+	pinMu    sync.Mutex
+	pin      dockerImagePin
+	cli      client.APIClient
+	platform *ocispec.Platform
 	// engine is the layerx --engine label ("docker" / "podman" / "") for
 	// user-facing error messages. See WithEngineTag; the field affects
 	// only Error() text, never dispatch.
@@ -82,6 +70,12 @@ type DockerResolver struct {
 	// WithHostTag; empty means "resolver was constructed via FromEnv and
 	// does not know the host string".
 	host string
+}
+
+type dockerImagePin struct {
+	digest    string
+	exportRef string
+	saveOpts  []client.ImageSaveOption
 }
 
 func NewDockerResolver(opts ...Option) (Resolver, error) {
@@ -148,18 +142,9 @@ func (r *DockerResolver) daemonErr(cause error) *ErrDaemonNotRunning {
 // Inspect returns lightweight image metadata without exporting the full tar.
 // It does not pull the image — if the image is not local, it returns an error.
 func (r *DockerResolver) Inspect(ctx context.Context, imageRef string) (*ImageMeta, error) {
-	inspect, err := r.cli.ImageInspect(ctx, imageRef, r.inspectOpts()...)
+	_, inspect, err := r.inspectImage(ctx, imageRef)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		if isImageInspectNotFound(err) {
-			return nil, &ErrImageNotFound{Ref: imageRef, Cause: err}
-		}
-		if isDaemonUnreachable(err) {
-			return nil, r.daemonErr(err)
-		}
-		return nil, fmt.Errorf("failed to inspect image %s: %w", imageRef, err)
+		return nil, r.inspectError(imageRef, err)
 	}
 	return &ImageMeta{Size: inspect.Size, Platform: (imageConfig{OS: inspect.Os, Architecture: inspect.Architecture, Variant: inspect.Variant}).platformName()}, nil
 }
@@ -168,18 +153,14 @@ func (r *DockerResolver) Inspect(ctx context.Context, imageRef string) (*ImageMe
 // not pull; the caller is expected to ensure the image is local first
 // (AnalyzeWithProgress does this).
 func (r *DockerResolver) ImageID(ctx context.Context, imageRef string) (string, error) {
-	inspect, err := r.cli.ImageInspect(ctx, imageRef, r.inspectOpts()...)
+	pin, err := r.pinImage(ctx, imageRef)
+	return pin.digest, err
+}
+
+func (r *DockerResolver) pinImage(ctx context.Context, imageRef string) (dockerImagePin, error) {
+	exportRef, inspect, err := r.inspectImage(ctx, imageRef)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return "", err
-		}
-		if isImageInspectNotFound(err) {
-			return "", &ErrImageNotFound{Ref: imageRef, Cause: err}
-		}
-		if isDaemonUnreachable(err) {
-			return "", r.daemonErr(err)
-		}
-		return "", fmt.Errorf("failed to inspect image %s: %w", imageRef, err)
+		return dockerImagePin{}, r.inspectError(imageRef, err)
 	}
 	// The default cache must not reuse an analysis of a foreign variant and
 	// bypass the native-platform pull in ResolveWithProgress. An explicit
@@ -187,39 +168,100 @@ func (r *DockerResolver) ImageID(ctx context.Context, imageRef string) (string, 
 	if r.platform == nil && !isImageDigestRef(imageRef) {
 		native := r.daemonPlatform(ctx)
 		if !PlatformsEqual(native, inspectedPlatform(inspect)) {
-			return "", fmt.Errorf("image %s has local platform %s, expected daemon platform %s",
+			return dockerImagePin{}, fmt.Errorf("image %s has local platform %s, expected daemon platform %s",
 				imageRef, FormatPlatform(inspectedPlatform(inspect)), FormatPlatform(native))
 		}
 	}
-	opts := r.imageSaveOpts(ctx, imageRef)
+	pin := dockerImagePin{digest: inspect.ID, exportRef: exportRef, saveOpts: r.imageSaveOpts(ctx, imageRef)}
 	r.pinMu.Lock()
-	r.pinnedRef, r.pinnedSaveOpts = inspect.ID, opts
+	r.pin = pin
 	r.pinMu.Unlock()
-	return inspect.ID, nil
+	return pin, nil
+}
+
+func (r *DockerResolver) inspectError(imageRef string, err error) error {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
+	case isImageInspectNotFound(err):
+		return &ErrImageNotFound{Ref: imageRef, Cause: err}
+	case isDaemonUnreachable(err):
+		return r.daemonErr(err)
+	default:
+		return fmt.Errorf("failed to inspect image %s: %w", imageRef, err)
+	}
 }
 
 func inspectedPlatform(inspect client.ImageInspectResult) *ocispec.Platform {
 	return &ocispec.Platform{OS: inspect.Os, Architecture: inspect.Architecture, Variant: inspect.Variant}
 }
 
-func (r *DockerResolver) inspectOpts() []client.ImageInspectOption {
+// inspectImage resolves the exportable parent before selecting a variant.
+// A containerd store may report a child manifest ID for scoped inspect,
+// while ImageSave resolves only the image record's top-level ID.
+func (r *DockerResolver) inspectImage(ctx context.Context, imageRef string) (string, client.ImageInspectResult, error) {
+	parent, err := r.cli.ImageInspect(ctx, imageRef)
+	if err != nil {
+		return "", parent, err
+	}
+	exportRef := parent.ID
+	if exportRef == "" {
+		exportRef = imageRef
+	}
 	if r.platform == nil {
-		return nil
+		return exportRef, parent, nil
 	}
-	return []client.ImageInspectOption{
-		client.ImageInspectWithPlatform(r.platform),
+	if !versions.LessThan(r.cli.ClientVersion(), "1.49") {
+		selected, err := r.cli.ImageInspect(ctx, exportRef, client.ImageInspectWithPlatform(r.platform))
+		if err != nil || r.matchesPlatform(inspectedPlatform(selected)) {
+			return exportRef, selected, err
+		}
+	} else if !versions.LessThan(r.cli.ClientVersion(), "1.48") {
+		// API 1.48 exposes locally available variants through the manifest
+		// list and still accepts a platform on ImageSave.
+		details, err := r.cli.ImageInspect(ctx, exportRef, client.ImageInspectWithManifests(true))
+		if err != nil {
+			return exportRef, details, err
+		}
+		for _, manifest := range details.Manifests {
+			if !manifest.Available || manifest.ImageData == nil {
+				continue
+			}
+			platform := &manifest.ImageData.Platform
+			if !r.matchesPlatform(platform) {
+				continue
+			}
+			// Use the parent identity. ImageSave selects the best matching
+			// manifest, and a request may match several compatible variants.
+			details.ID = parent.ID
+			details.Os, details.Architecture, details.Variant = platform.OS, platform.Architecture, r.platform.Variant
+			details.Size = manifest.Size.Total
+			return exportRef, details, nil
+		}
+		if len(details.Manifests) == 0 && r.matchesPlatform(inspectedPlatform(parent)) {
+			return exportRef, parent, nil
+		}
+	} else if r.matchesPlatform(inspectedPlatform(parent)) {
+		return exportRef, parent, nil
 	}
+	return exportRef, client.ImageInspectResult{}, &ErrPlatformNotInImage{
+		Ref: imageRef, Requested: FormatPlatform(r.platform),
+	}
+}
+
+func (r *DockerResolver) matchesPlatform(platform *ocispec.Platform) bool {
+	return platform.OS != "" && platform.Architecture != "" && PlatformsEqual(r.platform, platform)
 }
 
 func (r *DockerResolver) NewExtractor() Extractor {
 	r.pinMu.Lock()
-	ref, opts := r.pinnedRef, r.pinnedSaveOpts
+	pin := r.pin
 	r.pinMu.Unlock()
-	return &DockerExtractor{cli: r.cli, saveOpts: func(ctx context.Context, imageRef string) []client.ImageSaveOption {
-		if ref != "" && imageRef == ref {
-			return opts
+	return &DockerExtractor{cli: r.cli, saveArgs: func(ctx context.Context, imageRef string) (string, []client.ImageSaveOption) {
+		if pin.digest != "" && imageRef == pin.digest {
+			return pin.exportRef, pin.saveOpts
 		}
-		return r.imageSaveOpts(ctx, imageRef)
+		return imageRef, r.imageSaveOpts(ctx, imageRef)
 	}}
 }
 
@@ -234,18 +276,14 @@ func (r *DockerResolver) ResolveWithProgress(ctx context.Context, imageRef strin
 	// Export an immutable daemon identity. Containerd stores can identify images
 	// by manifest/index digest, while the archive config has a different digest.
 	// Pinning before export also prevents a concurrent retag from changing bytes.
-	identity, err := r.ImageID(ctx, imageRef)
+	pin, err := r.pinImage(ctx, imageRef)
 	if err != nil {
 		return nil, err
-	}
-	exportRef := imageRef
-	if identity != "" {
-		exportRef = identity
 	}
 
 	emitProgress(progress, ProgressEvent{Phase: PhaseExporting})
 
-	rc, err := r.cli.ImageSave(ctx, []string{exportRef}, r.imageSaveOpts(ctx, imageRef)...)
+	rc, err := r.cli.ImageSave(ctx, []string{pin.exportRef}, pin.saveOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to export image %s: %w", imageRef, err)
 	}
@@ -257,9 +295,9 @@ func (r *DockerResolver) ResolveWithProgress(ctx context.Context, imageRef strin
 	if err != nil {
 		return nil, err
 	}
-	if identity != "" {
+	if pin.digest != "" {
 		for i := range layers {
-			layers[i].imageID = identity
+			layers[i].imageID = pin.digest
 		}
 	}
 	return layers, nil
@@ -347,37 +385,16 @@ func normalizeArch(kernelArch string) (arch, variant string) {
 
 // ensureImageWithProgress checks if the image exists locally; if not, pulls it with progress.
 func (r *DockerResolver) ensureImageWithProgress(ctx context.Context, imageRef string, progress chan<- ProgressEvent) error {
-	if isImageDigestRef(imageRef) {
-		_, err := r.cli.ImageInspect(ctx, imageRef, r.inspectOpts()...)
+	digestRef := isImageDigestRef(imageRef)
+	if digestRef || r.platform != nil {
+		_, _, err := r.inspectImage(ctx, imageRef)
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
+		if digestRef || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isDaemonUnreachable(err) {
+			return r.inspectError(imageRef, err)
 		}
-		if isImageInspectNotFound(err) {
-			return &ErrImageNotFound{Ref: imageRef, Cause: err}
-		}
-		if isDaemonUnreachable(err) {
-			return r.daemonErr(err)
-		}
-		return fmt.Errorf("failed to inspect image %s: %w", imageRef, err)
-	}
-
-	// A platform-scoped inspect can prove that the requested local variant
-	// exists. Reuse it without pulling local-only build tags from a registry.
-	// A missing/foreign variant (or unsupported inspect API) still needs a pull.
-	if r.platform != nil {
-		inspect, err := r.cli.ImageInspect(ctx, imageRef, r.inspectOpts()...)
-		if err == nil && inspect.Os != "" && inspect.Architecture != "" && PlatformsEqual(r.platform, inspectedPlatform(inspect)) {
-			return nil
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		if isDaemonUnreachable(err) {
-			return r.daemonErr(err)
-		}
+		// Tags can be pulled to make a missing local variant available.
 	}
 	var native *ocispec.Platform
 	if r.platform == nil {

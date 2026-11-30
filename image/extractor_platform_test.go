@@ -136,6 +136,78 @@ func TestDockerManifestIdentityPinsExportAndCachedExtraction(t *testing.T) {
 	}
 }
 
+func TestDockerPinnedPlatformExportsParentForAnalysisAndPreview(t *testing.T) {
+	const ref = "app:tag"
+	parent := "sha256:" + strings.Repeat("a", 64)
+	child := "sha256:" + strings.Repeat("b", 64)
+	archive := buildPlatformExtractionArchive(t, 1, "arm64")
+	platform, err := ParsePlatform("linux/arm64")
+	require.NoError(t, err)
+
+	for _, version := range []string{"1.48", "1.49"} {
+		t.Run(version, func(t *testing.T) {
+			var exports atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				query := req.URL.Query()
+				switch strings.TrimPrefix(req.URL.Path, "/v"+version) {
+				case "/_ping":
+					w.Header().Set("API-Version", version)
+				case "/images/" + ref + "/json":
+					assert.Empty(t, query.Get("platform"))
+					fmt.Fprintf(w, `{"Id":%q,"Os":"linux","Architecture":"amd64"}`, parent)
+				case "/images/" + parent + "/json":
+					if version == "1.48" {
+						assert.Empty(t, query.Get("platform"))
+						assert.Equal(t, "1", query.Get("manifests"))
+						fmt.Fprintf(w, `{"Id":%q,"Os":"linux","Architecture":"amd64","Manifests":[{"ID":%q,"Available":true,"ImageData":{"Platform":{"os":"linux","architecture":"arm64"}}}]}`, parent, child)
+					} else {
+						assert.JSONEq(t, `{"os":"linux","architecture":"arm64"}`, query.Get("platform"))
+						fmt.Fprintf(w, `{"Id":%q,"Os":"linux","Architecture":"arm64"}`, child)
+					}
+				case "/images/get":
+					exports.Add(1)
+					assert.Equal(t, []string{parent}, query["names"])
+					assert.JSONEq(t, `{"os":"linux","architecture":"arm64"}`, query.Get("platform"))
+					_, _ = w.Write(archive)
+				default:
+					t.Errorf("unexpected request %s %s", req.Method, req.URL)
+					http.NotFound(w, req)
+				}
+			}))
+			defer server.Close()
+			cli, err := client.New(client.WithHost(server.URL), client.WithHTTPClient(server.Client()))
+			require.NoError(t, err)
+			defer cli.Close()
+
+			cache := t.TempDir()
+			for range 2 {
+				resolver, err := NewDockerResolver(WithClient(cli), WithPlatform(platform))
+				require.NoError(t, err)
+				preview := resolver.(*DockerResolver).NewCompareExtractor(ref)
+				metadata, err := resolver.Inspect(t.Context(), ref)
+				require.NoError(t, err)
+				assert.Equal(t, "linux/arm64", metadata.Platform)
+				analysis, err := AnalyzeWithOptions(t.Context(), resolver, ref, AnalyzeOptions{CacheRoot: cache})
+				require.NoError(t, err)
+				assert.Equal(t, "linux/arm64", analysis.Platform)
+				if version == "1.48" {
+					assert.Equal(t, parent, analysis.Digest)
+				} else {
+					assert.Equal(t, child, analysis.Digest)
+				}
+				_, defaultCacheHit, err := loadCacheWithPlatform(cache, analysis.Digest, "")
+				require.NoError(t, err)
+				require.False(t, defaultCacheHit, "a pinned analysis must not share the default cache entry")
+				data, err := preview.ExtractBoundedFromLayer(t.Context(), analysis.Digest, "/etc/arch", 0, 1024)
+				require.NoError(t, err)
+				assert.Equal(t, "arm64-0", string(data))
+				require.NoError(t, preview.Close())
+			}
+			assert.EqualValues(t, 3, exports.Load(), "one analysis export and one preview export per session")
+		})
+	}
+}
+
 // Use the real SDK to verify both serialized export options and file bytes.
 // An unscoped multi-platform export deliberately puts amd64 first.
 func TestDockerExtractor_PlatformParity(t *testing.T) {
@@ -206,7 +278,7 @@ func TestDockerExtractor_PlatformParity(t *testing.T) {
 					fmt.Fprintf(w, `{"OSType":"linux","Architecture":%q}`, tc.nativeArch)
 				case "/images/json":
 					fmt.Fprint(w, `[{"Id":"sha256:fixture"}]`)
-				case "/images/" + ref + "/json":
+				case "/images/" + ref + "/json", "/images/" + configID + "/json":
 					fmt.Fprintf(w, `{"Id":%q,"Os":"linux","Architecture":%q}`, configID, tc.wantArch)
 				case "/images/create":
 					assert.Equal(t, "linux/"+tc.pin, req.URL.Query().Get("platform"))

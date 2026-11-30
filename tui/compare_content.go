@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -30,6 +31,7 @@ type compareContentRow struct {
 
 type compareContent struct {
 	path, note, metadata string
+	nodes                [2]*image.FileNode
 	rows                 []compareContentRow
 	maxWidth             int
 	maxNarrowWidth       int
@@ -174,7 +176,11 @@ func loadCompareContent(ctx context.Context, d image.FileDiff, before, after *im
 }
 
 func newCompareDetails(path string, before, after *image.FileNode, results [2]image.CompareImage) *compareContent {
-	return &compareContent{path: path, metadata: compareInspectionMeta(before, results[0].Analysis, "Before") + "\n\n" + compareInspectionMeta(after, results[1].Analysis, "After")}
+	return &compareContent{
+		path:     path,
+		nodes:    [2]*image.FileNode{before, after},
+		metadata: compareInspectionMeta(before, results[0].Analysis, "Before") + "\n\n" + compareInspectionMeta(after, results[1].Analysis, "After"),
+	}
 }
 
 func loadCompareContentMode(ctx context.Context, d image.FileDiff, before, after *image.FileNode, inputs [2]image.CompareInput, results [2]image.CompareImage, mode compareContentMode) (*compareContent, string) {
@@ -192,10 +198,6 @@ func loadCompareContentCached(ctx context.Context, d image.FileDiff, before, aft
 	content.reuse(cached)
 	if (d.DiffType != image.Added && before == nil) || (d.DiffType != image.Removed && after == nil) {
 		return content, "file metadata is unavailable"
-	}
-	if mode == compareModeDiff && d.DiffType == image.Modified && !strings.Contains(","+d.ChangeReason+",", ",size,") {
-		content.note = "Metadata changed without a size change; content was not checked. Choose Before or After to read either file."
-		return content, ""
 	}
 	for side, node := range []*image.FileNode{before, after} {
 		if (mode == compareModeBefore && side == 1) || (mode == compareModeAfter && side == 0) {
@@ -227,6 +229,9 @@ func loadCompareContentCached(ctx context.Context, d image.FileDiff, before, aft
 			continue
 		}
 		resolver := inputs[side].Resolver
+		if pinned := results[side].PreviewResolver; pinned != nil {
+			resolver = pinned
+		}
 		source, ok := resolver.(image.ExtractorSource)
 		if !ok {
 			return content, fmt.Sprintf("Image %c: content extraction unavailable", 'A'+side)
@@ -290,6 +295,10 @@ func loadCompareContentCached(ctx context.Context, d image.FileDiff, before, aft
 			return content, ""
 		}
 		rows, err = compareContentDiff(data[0], data[1])
+		if err == nil && before != nil && after != nil && !slices.ContainsFunc(rows, compareRowChanged) {
+			content.note = "Line endings differ. Normalized text is identical."
+			return content, ""
+		}
 	}
 	if err != nil {
 		content.note = "Text preview unavailable: " + err.Error() + ". Nothing was truncated. File details remain available below. Limits: 5 MiB per side, 1,500 lines, 4,096 bytes per line."
@@ -343,7 +352,7 @@ func compareContentLines(data []byte) ([]string, error) {
 			return nil, fmt.Errorf("content line exceeds %d bytes", compareContentMaxLineBytes)
 		}
 	}
-	return strings.Split(text, "\n"), nil
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n"), nil
 }
 
 // A bounded LCS aligns equal lines, including changes separated by unchanged
@@ -679,13 +688,13 @@ func (m compareModel) contentView() tea.View {
 }
 
 func (m compareModel) contentOriginRow() int {
-	if m.content == nil || m.fileIndex == nil || m.result == nil {
+	if m.content == nil || m.result == nil {
 		return -1
 	}
-	n := m.fileIndex.after[m.content.path]
+	n := m.content.nodes[1]
 	before := n == nil
 	if before {
-		n = m.fileIndex.before[m.content.path]
+		n = m.content.nodes[0]
 	}
 	if n == nil {
 		return -1

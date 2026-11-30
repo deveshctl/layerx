@@ -16,6 +16,9 @@ type CompareInput struct {
 type CompareImage struct {
 	Analysis *Analysis
 	Digest   string
+	// PreviewResolver binds local archive reads to the file that was analyzed.
+	// If nil, the caller uses the original resolver or its comparison extractor.
+	PreviewResolver Resolver
 }
 
 type CompareRunOptions struct {
@@ -98,6 +101,14 @@ func AnalyzePair(ctx context.Context, inputs [2]CompareInput, opts CompareRunOpt
 }
 
 func analyzeCompareSide(ctx context.Context, input CompareInput, opts CompareRunOptions, side int) (CompareImage, error) {
+	var previewResolver Resolver
+	if archive, ok := input.Resolver.(*ArchiveResolver); ok {
+		pinned, err := archive.pinSnapshot()
+		if err != nil {
+			return CompareImage{}, err
+		}
+		input.Resolver, previewResolver = pinned, pinned
+	}
 	progress := make(chan ProgressEvent, 32)
 	var collector sync.WaitGroup
 	collector.Go(func() {
@@ -120,5 +131,5 @@ func analyzeCompareSide(ctx context.Context, input CompareInput, opts CompareRun
 		return CompareImage{}, err
 	}
 	opts.Progress.update(side, ProgressEvent{}, true)
-	return CompareImage{Analysis: analysis, Digest: analysis.Digest}, nil
+	return CompareImage{Analysis: analysis, Digest: analysis.Digest, PreviewResolver: previewResolver}, nil
 }

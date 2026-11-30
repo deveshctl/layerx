@@ -102,6 +102,23 @@ func TestCompareSessionCloseBeforeInit(t *testing.T) {
 	}
 }
 
+func TestCompareCtrlCWithResultsCancelsPreviewOnly(t *testing.T) {
+	cfg, _ := compareTestConfig(t, false)
+	session := newCompareSession(t.Context(), cfg)
+	defer session.close()
+	session.start()
+	<-session.done
+	require.NoError(t, session.err)
+	previewCtx, cancelPreview := context.WithCancel(session.ctx)
+	defer cancelPreview()
+	m := compareModel{session: session, result: session.outcome.Result, contentCancel: cancelPreview}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	require.NotNil(t, cmd)
+	assert.IsType(t, tea.QuitMsg{}, cmd())
+	assert.ErrorIs(t, previewCtx.Err(), context.Canceled)
+	assert.NoError(t, session.ctx.Err())
+}
+
 func TestRunCompareAnalysisCancelledBeforeProgram(t *testing.T) {
 	cfg, resolvers := compareTestConfig(t, true)
 	cfg.Output = io.Discard
@@ -226,6 +243,23 @@ func TestCompareBrowserShowsBudgetAndKeepsFooter(t *testing.T) {
 	assert.Contains(t, m.View().Content, "Start here")
 	m.height = 3
 	assert.Contains(t, m.View().Content, "back")
+}
+
+func TestCompareCompactLayersKeepSelectionWithTwoBudgets(t *testing.T) {
+	m := compareModel{
+		result: image.CompareAnalysis(&image.Analysis{}, &image.Analysis{Layers: []image.Layer{{Command: "RUN first"}, {Command: "RUN second"}}}),
+		checks: []sizebudget.Result{{Name: "image size"}, {Name: "image growth"}},
+		keys:   defaultKeys(), theme: themeFor(""), width: 50, height: 16,
+	}
+	out := strings.Split(ansi.Strip(m.View().Content), "\n")
+	require.Len(t, out, 16)
+	assert.Contains(t, out[4], "REGRESSION")
+	assert.Contains(t, strings.Join(out, "\n"), "↔ #1 | added")
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'j'})
+	m = next.(compareModel)
+	assert.Contains(t, ansi.Strip(m.View().Content), "↔ #2 | added")
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'c'})
+	assert.Contains(t, ansi.Strip(next.View().Content), "FAIL image growth")
 }
 
 func TestCompareFrameKeepsIdentityAndSelectionVisible(t *testing.T) {

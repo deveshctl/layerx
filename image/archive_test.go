@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -163,21 +164,25 @@ func TestArchiveResolver_ImageID_LegacyFormat(t *testing.T) {
 }
 
 func TestArchiveResolver_ImageID_OCIFormat(t *testing.T) {
+	config := buildConfig(t, nil)
+	sum := sha256.Sum256(config)
+	digest := hex.EncodeToString(sum[:])
 	manifest := []dockerManifest{{
-		Config: "blobs/sha256/cafebabecafebabe1111222233334444",
+		Config: "blobs/sha256/" + digest,
 		Layers: []string{},
 	}}
 	manifestData, err := json.Marshal(manifest)
 	require.NoError(t, err)
 
 	path := writeArchive(t, map[string][]byte{
-		"manifest.json": manifestData,
+		"manifest.json":          manifestData,
+		"blobs/sha256/" + digest: config,
 	})
 
 	r := NewArchiveResolver(path)
 	id, err := r.ImageID(context.Background(), path)
 	require.NoError(t, err)
-	assert.Equal(t, "sha256:cafebabecafebabe1111222233334444", id)
+	assert.Equal(t, "sha256:"+digest, id)
 }
 
 func TestArchiveResolver_ImageIDStableAcrossPaths(t *testing.T) {
@@ -236,6 +241,85 @@ func TestAnalyzeRejectsIncompleteArchiveWithWarmCache(t *testing.T) {
 		_, err := AnalyzeWithOptions(t.Context(), NewArchiveResolver(path), path, AnalyzeOptions{CacheRoot: cache})
 		var invalid *ErrInvalidArchive
 		require.ErrorAs(t, err, &invalid)
+	}
+}
+
+func TestAnalyzeRejectsMissingArchiveConfigWithWarmCache(t *testing.T) {
+	config := buildConfig(t, []string{"COPY file"})
+	sum := sha256.Sum256(config)
+	configPath := "blobs/sha256/" + hex.EncodeToString(sum[:])
+	manifest, err := json.Marshal([]dockerManifest{{Config: configPath, Layers: []string{"layer.tar"}}})
+	require.NoError(t, err)
+	files := map[string][]byte{
+		"manifest.json": manifest,
+		"layer.tar":     buildSimpleLayerTar(t, map[string][]byte{"file": []byte("content")}),
+		configPath:      config,
+	}
+	valid := writeArchive(t, files)
+	opts := AnalyzeOptions{CacheRoot: t.TempDir()}
+	analysis, err := AnalyzeWithOptions(t.Context(), NewArchiveResolver(valid), valid, opts)
+	require.NoError(t, err)
+	_, hit, err := loadCache(opts.CacheRoot, analysis.Digest)
+	require.NoError(t, err)
+	require.True(t, hit)
+
+	delete(files, configPath)
+	missing := writeArchive(t, files)
+	_, err = AnalyzeWithOptions(t.Context(), NewArchiveResolver(missing), missing, opts)
+	var invalid *ErrInvalidArchive
+	require.ErrorAs(t, err, &invalid)
+}
+
+func TestArchiveComparisonPreviewRejectsChangedArchive(t *testing.T) {
+	manifest, err := json.Marshal([]dockerManifest{{Config: "config.json", Layers: []string{"layer.tar"}}})
+	require.NoError(t, err)
+	config := buildConfig(t, []string{"COPY file"})
+	archive := func(content string) string {
+		return writeArchive(t, map[string][]byte{
+			"manifest.json": manifest,
+			"config.json":   config,
+			"layer.tar":     buildSimpleLayerTar(t, map[string][]byte{"file": []byte(content)}),
+		})
+	}
+	for _, change := range []string{"replacement", "in-place write"} {
+		t.Run(change, func(t *testing.T) {
+			original := archive("original")
+			replacement := archive("modified")
+			stamp := time.Unix(1700000000, 0)
+			require.NoError(t, os.Chtimes(original, stamp, stamp))
+			require.NoError(t, os.Chtimes(replacement, stamp, stamp))
+			resolver := NewArchiveResolver(original)
+			pair, err := AnalyzePair(t.Context(), [2]CompareInput{
+				{Ref: original, Resolver: resolver},
+				{Ref: original, Resolver: NewArchiveResolver(original)},
+			}, CompareRunOptions{CacheRoot: t.TempDir()})
+			require.NoError(t, err)
+			preview := pair[0].PreviewResolver
+			require.NotNil(t, preview)
+			extractor := preview.(ExtractorSource).NewExtractor().(BoundedLayerExtractor)
+			read := func() ([]byte, error) {
+				return extractor.ExtractBoundedFromLayer(t.Context(), pair[0].Digest, "/file", 0, 64)
+			}
+			data, err := read()
+			require.NoError(t, err)
+			require.Equal(t, "original", string(data))
+			if change == "replacement" {
+				require.NoError(t, os.Rename(original, original+".old"))
+				require.NoError(t, os.Rename(replacement, original))
+			} else {
+				modified, err := os.ReadFile(replacement)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(original, modified, 0600))
+			}
+			digest, err := resolver.ImageID(t.Context(), original)
+			require.NoError(t, err)
+			require.Equal(t, pair[0].Digest, digest)
+			_, err = preview.ImageID(t.Context(), original)
+			require.ErrorContains(t, err, "changed during comparison")
+			data, err = read()
+			require.ErrorContains(t, err, "changed during comparison")
+			require.Nil(t, data)
+		})
 	}
 }
 
