@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -23,6 +23,7 @@ import (
 type ArchiveResolver struct {
 	path     string
 	platform *ocispec.Platform
+	snapshot os.FileInfo
 }
 
 // NewArchiveResolver creates a resolver that reads from the archive at path.
@@ -43,7 +44,7 @@ func NewArchiveResolverWithPlatform(path string, p *ocispec.Platform) *ArchiveRe
 	return &ArchiveResolver{path: path, platform: p}
 }
 
-func openArchive(path string) (*os.File, error) {
+func openArchive(path string, snapshot os.FileInfo) (*os.File, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		switch {
@@ -55,7 +56,38 @@ func openArchive(path string) (*os.File, error) {
 			return nil, &ErrArchiveInfra{Op: fmt.Sprintf("open archive %q", path), Cause: err}
 		}
 	}
+	if err := checkArchiveSnapshot(f, snapshot); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
 	return f, nil
+}
+
+func (r ArchiveResolver) pinSnapshot() (*ArchiveResolver, error) {
+	f, err := openArchive(r.path, r.snapshot)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	r.snapshot, err = f.Stat()
+	if err != nil {
+		return nil, &ErrArchiveInfra{Op: fmt.Sprintf("stat archive %q", r.path), Cause: err}
+	}
+	return &r, nil
+}
+
+func checkArchiveSnapshot(f *os.File, snapshot os.FileInfo) error {
+	if snapshot == nil {
+		return nil
+	}
+	current, err := f.Stat()
+	if err != nil {
+		return &ErrArchiveInfra{Op: fmt.Sprintf("stat archive %q", f.Name()), Cause: err}
+	}
+	if !os.SameFile(snapshot, current) || snapshot.Size() != current.Size() || !snapshot.ModTime().Equal(current.ModTime()) {
+		return fmt.Errorf("archive %q changed during comparison", f.Name())
+	}
+	return nil
 }
 
 func (r *ArchiveResolver) Resolve(ctx context.Context, imageRef string) ([]Layer, error) {
@@ -66,13 +98,13 @@ func (r *ArchiveResolver) Resolve(ctx context.Context, imageRef string) ([]Layer
 // no Pulling phase (no daemon, no network) and no Exporting phase (no
 // ImageSave call) — archive mode goes straight to parse.
 func (r *ArchiveResolver) ResolveWithProgress(ctx context.Context, imageRef string, progress chan<- ProgressEvent) ([]Layer, error) {
-	f, err := openArchive(r.path)
+	f, err := openArchive(r.path, r.snapshot)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
-	metadata, err := readImageArchiveMetadata(f)
+	metadata, err := readImageArchiveMetadataContext(ctx, f, nil)
 	if err != nil {
 		return nil, &ErrInvalidArchive{Path: r.path, Cause: err}
 	}
@@ -99,6 +131,9 @@ func (r *ArchiveResolver) ResolveWithProgress(ctx context.Context, imageRef stri
 			return nil, err
 		}
 		return nil, &ErrInvalidArchive{Path: r.path, Cause: err}
+	}
+	if err := checkArchiveSnapshot(f, r.snapshot); err != nil {
+		return nil, err
 	}
 	return layers, nil
 }
@@ -162,7 +197,7 @@ func readArchivePlatform(f *os.File, metadata *imageArchiveMetadata) (*ocispec.P
 // root-level JSON are excluded. This matches what users mean by "image
 // size" and what the spinner / status bar displays.
 func (r *ArchiveResolver) Inspect(ctx context.Context, imageRef string) (*ImageMeta, error) {
-	f, err := openArchive(r.path)
+	f, err := openArchive(r.path, r.snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +215,9 @@ func (r *ArchiveResolver) Inspect(ctx context.Context, imageRef string) (*ImageM
 	if err != nil {
 		return nil, err
 	}
+	if err := checkArchiveSnapshot(f, r.snapshot); err != nil {
+		return nil, err
+	}
 	return &ImageMeta{Size: total, Platform: (imageConfig{OS: platform.OS, Architecture: platform.Architecture, Variant: platform.Variant}).platformName()}, nil
 }
 
@@ -187,54 +225,49 @@ func (r *ArchiveResolver) Inspect(ctx context.Context, imageRef string) (*ImageM
 // bytes. This is the same identity used by Docker and OCI registries: the
 // sha256 of the JSON config file referenced by manifest.json. Two archives
 // with identical image content (same config + same layers) share an ImageID
-// regardless of where they live on disk or how the tar was rebuilt; two
-// archives that differ in any layer or config field do not.
-//
-// For OCI layouts the config path embeds the digest (blobs/sha256/<hex>) and
-// we use it directly. For legacy docker-save layouts the filename stem
-// (<hex>.json) is conventionally the digest but is not authoritative — a
-// rewritten tar can keep the filename while changing the bytes — so we hash
-// the config blob itself.
+// regardless of where they live on disk or how the tar was rebuilt. Hashing
+// the config itself also ensures the blob is present before using the cache.
 func (r *ArchiveResolver) ImageID(ctx context.Context, imageRef string) (string, error) {
-	f, err := openArchive(r.path)
+	f, err := openArchive(r.path, r.snapshot)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 
-	metadata, err := readImageArchiveMetadata(f)
+	metadata, err := readImageArchiveMetadataContext(ctx, f, nil)
 	if err != nil {
 		return "", &ErrInvalidArchive{Path: r.path, Cause: err}
 	}
-	cfg := metadata.manifest.Config
-	// OCI layout: blobs/sha256/<hex>. Path *is* the content digest, no need
-	// to re-hash.
-	if rest, ok := strings.CutPrefix(cfg, "blobs/sha256/"); ok && rest != "" && !strings.Contains(rest, "/") {
-		return "sha256:" + rest, nil
+	for _, layerPath := range metadata.manifest.Layers {
+		if _, ok := metadata.headers[layerPath]; !ok {
+			return "", &ErrInvalidArchive{Path: r.path, Cause: fmt.Errorf("layer %s is referenced in the manifest but absent from the archive", layerPath)}
+		}
 	}
-
-	// Legacy docker-save: read the config blob from the tar and hash its
-	// bytes. The blob is at the root of the outer tar and was captured by
-	// scanResolveMetadata in rootJSON.
+	cfg := metadata.manifest.Config
 	cfgBytes, ok := metadata.rootJSON[cfg]
 	if !ok {
-		// Standalone OCI layouts can use algorithms other than sha256. Hash
-		// their config bytes to retain the cache's sha256 identity contract.
+		if _, ok := metadata.headers[cfg]; !ok {
+			return "", &ErrInvalidArchive{Path: r.path, Cause: fmt.Errorf("config blob %q referenced by manifest not found in archive", cfg)}
+		}
 		cfgBytes, err = readEntryFromSpool(f, cfg)
 		if err != nil {
-			return "", &ErrInvalidArchive{Path: r.path, Cause: fmt.Errorf("config blob %q referenced by manifest not found in archive: %w", cfg, err)}
+			return "", &ErrInvalidArchive{Path: r.path, Cause: fmt.Errorf("reading config blob %q: %w", cfg, err)}
 		}
 	}
 	sum := sha256.Sum256(cfgBytes)
+	if err := checkArchiveSnapshot(f, r.snapshot); err != nil {
+		return "", err
+	}
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 func (r *ArchiveResolver) NewExtractor() Extractor {
-	return &ArchiveExtractor{path: r.path}
+	return &ArchiveExtractor{path: r.path, snapshot: r.snapshot}
 }
 
 type ArchiveExtractor struct {
-	path string
+	path     string
+	snapshot os.FileInfo
 }
 
 // Extract is provided for interface completeness. The TUI uses
@@ -266,7 +299,7 @@ func (e *ArchiveExtractor) ExtractRaw(ctx context.Context, imageRef string, file
 // many layers it has. Cheaper than loadLayerTars when the caller just needs
 // the count to compute a cursor.
 func (e *ArchiveExtractor) layerCount() (int, error) {
-	f, err := openArchive(e.path)
+	f, err := openArchive(e.path, e.snapshot)
 	if err != nil {
 		return 0, err
 	}
@@ -287,11 +320,11 @@ func (e *ArchiveExtractor) ExtractFromLayer(ctx context.Context, imageRef string
 	if layerCursor < 0 {
 		return nil, fmt.Errorf("invalid layer index %d", layerCursor)
 	}
-	layerPaths, load, closeFn, err := e.loadLayerSource(layerCursor + 1)
+	layerPaths, load, archive, err := e.loadLayerSource(ctx, layerCursor+1)
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer archive.Close()
 	if layerCursor >= len(layerPaths) {
 		return nil, fmt.Errorf("layer index %d out of range (have %d)", layerCursor, len(layerPaths))
 	}
@@ -312,11 +345,11 @@ func (e *ArchiveExtractor) ExtractRawFromLayer(ctx context.Context, imageRef str
 	if layerCursor < 0 {
 		return nil, fmt.Errorf("invalid layer index %d", layerCursor)
 	}
-	layerPaths, load, closeFn, err := e.loadLayerSource(layerCursor + 1)
+	layerPaths, load, archive, err := e.loadLayerSource(ctx, layerCursor+1)
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer archive.Close()
 	if layerCursor >= len(layerPaths) {
 		return nil, fmt.Errorf("layer index %d out of range (have %d)", layerCursor, len(layerPaths))
 	}
@@ -329,28 +362,57 @@ func (e *ArchiveExtractor) ExtractRawFromLayer(ctx context.Context, imageRef str
 	return walkBackForFile(layerPaths, load, cleanPath, filePath, layerCursor)
 }
 
+func (e *ArchiveExtractor) ExtractBoundedFromLayer(ctx context.Context, imageRef, filePath string, layerCursor int, maxBytes int64) ([]byte, error) {
+	if layerCursor < 0 || maxBytes < 0 || maxBytes > MaxSaveSize {
+		return nil, fmt.Errorf("invalid bounded extraction request")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	layerPaths, load, archive, err := e.loadLayerSource(ctx, layerCursor+1)
+	if err != nil {
+		return nil, err
+	}
+	defer archive.Close()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if layerCursor >= len(layerPaths) {
+		return nil, fmt.Errorf("layer index %d out of range (have %d)", layerCursor, len(layerPaths))
+	}
+	cleanPath := cleanTarPath(filePath)
+	if cleanPath == "" {
+		return nil, fmt.Errorf("invalid file path: %s", filePath)
+	}
+	data, err := walkBackForFileBounded(ctx, layerPaths, load, cleanPath, filePath, layerCursor, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkArchiveSnapshot(archive, e.snapshot); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // loadLayerSource opens the archive and returns the manifest's Layers slice
-// plus a lazy blob loader scoped to the first maxLayers entries. The caller
-// MUST defer closeFn to release the file handle.
+// and a lazy blob loader scoped to the first maxLayers entries. The caller
+// must close the returned archive after using the loader.
 //
-// Memory bound mirrors DockerExtractor.loadLayerSource: peak heap is one
-// blob (the largest one walkBackForFile happens to read), not the sum of
-// every blob up to layerCursor. maxLayers must be > 0 — Extract / ExtractRaw
+// Layers are streamed, so peak heap is bounded by the requested file rather
+// than the layer size. maxLayers must be > 0 — Extract / ExtractRaw
 // discover the layer count via layerCount() first so they never need an
 // "all layers" sentinel.
-func (e *ArchiveExtractor) loadLayerSource(maxLayers int) (layerPaths []string, load blobLoader, closeFn func(), err error) {
+func (e *ArchiveExtractor) loadLayerSource(ctx context.Context, maxLayers int) (layerPaths []string, load blobLoader, archive *os.File, err error) {
 	if maxLayers <= 0 {
 		return nil, nil, nil, fmt.Errorf("loadLayerSource: maxLayers must be > 0, got %d", maxLayers)
 	}
-	f, err := openArchive(e.path)
+	f, err := openArchive(e.path, e.snapshot)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	cleanup := func() { _ = f.Close() }
-
-	metadata, err := readImageArchiveMetadata(f)
+	metadata, err := readImageArchiveMetadataContext(ctx, f, nil)
 	if err != nil {
-		cleanup()
+		_ = f.Close()
 		return nil, nil, nil, &ErrInvalidArchive{Path: e.path, Cause: err}
 	}
 
@@ -362,7 +424,7 @@ func (e *ArchiveExtractor) loadLayerSource(maxLayers int) (layerPaths []string, 
 		keep[p] = struct{}{}
 	}
 
-	load = func(name string) ([]byte, error) {
+	load = func(name string) (io.Reader, error) {
 		if _, ok := keep[name]; !ok {
 			return nil, nil
 		}
@@ -373,11 +435,11 @@ func (e *ArchiveExtractor) loadLayerSource(maxLayers int) (layerPaths []string, 
 		if size > MaxLayerBlobSize {
 			return nil, &ErrInvalidArchive{Path: e.path, Cause: fmt.Errorf("layer blob %s too large: %d bytes (limit %d)", name, size, MaxLayerBlobSize)}
 		}
-		data, err := readSingleBlobFromSpool(f, name)
+		data, err := openLayerBlobFromSpool(ctx, f, name)
 		if err != nil {
 			return nil, &ErrInvalidArchive{Path: e.path, Cause: err}
 		}
 		return data, nil
 	}
-	return layerPaths, load, cleanup, nil
+	return layerPaths, load, f, nil
 }

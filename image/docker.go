@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/klauspost/compress/gzip"
 	"github.com/moby/moby/client"
@@ -31,19 +32,9 @@ func WithClient(cli client.APIClient) Option {
 //
 // The platform flows into ImagePull (so the right manifest is fetched on a
 // cold pull), ImageSave (so only the requested variant is exported on a
-// multi-platform image store), and ImageInspect (for the digest read used
-// as the cache key). Pull requires API 1.32, save requires API 1.48, and the
-// inspect-side platform option requires API 1.49 (the moby client gates it
-// with requiresVersion and returns an error on older daemons).
-//
-// Cache-key invariant: AnalyzeWithOptions keys cache entries by ImageID,
-// which on API 1.49+ daemons returns the platform-specific image config
-// digest when WithPlatform is set. Different platforms therefore land in
-// different cache directories — `layerx nginx --platform linux/amd64` and
-// `layerx nginx --platform linux/arm64` cannot collide on cache. On older
-// daemons the inspect call errors out (requiresVersion 1.49), digestErr is
-// non-nil, and AnalyzeWithOptions skips the cache entirely. Either way,
-// platform-mismatched entries cannot share a cache slot.
+// multi-platform image store), and ImageInspect (to check local availability
+// and select the cache identity). Platform-scoped save works from API 1.48,
+// one version earlier than platform-scoped inspect.
 func WithPlatform(p *ocispec.Platform) Option {
 	return func(r *DockerResolver) { r.platform = p }
 }
@@ -67,6 +58,8 @@ func WithHostTag(host string) Option {
 }
 
 type DockerResolver struct {
+	pinMu    sync.Mutex
+	pin      dockerImagePin
 	cli      client.APIClient
 	platform *ocispec.Platform
 	// engine is the layerx --engine label ("docker" / "podman" / "") for
@@ -77,6 +70,12 @@ type DockerResolver struct {
 	// WithHostTag; empty means "resolver was constructed via FromEnv and
 	// does not know the host string".
 	host string
+}
+
+type dockerImagePin struct {
+	digest    string
+	exportRef string
+	saveOpts  []client.ImageSaveOption
 }
 
 func NewDockerResolver(opts ...Option) (Resolver, error) {
@@ -143,18 +142,9 @@ func (r *DockerResolver) daemonErr(cause error) *ErrDaemonNotRunning {
 // Inspect returns lightweight image metadata without exporting the full tar.
 // It does not pull the image — if the image is not local, it returns an error.
 func (r *DockerResolver) Inspect(ctx context.Context, imageRef string) (*ImageMeta, error) {
-	inspect, err := r.cli.ImageInspect(ctx, imageRef, r.inspectOpts()...)
+	_, inspect, err := r.inspectImage(ctx, imageRef)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		if isImageInspectNotFound(err) {
-			return nil, &ErrImageNotFound{Ref: imageRef, Cause: err}
-		}
-		if isDaemonUnreachable(err) {
-			return nil, r.daemonErr(err)
-		}
-		return nil, fmt.Errorf("failed to inspect image %s: %w", imageRef, err)
+		return nil, r.inspectError(imageRef, err)
 	}
 	return &ImageMeta{Size: inspect.Size, Platform: (imageConfig{OS: inspect.Os, Architecture: inspect.Architecture, Variant: inspect.Variant}).platformName()}, nil
 }
@@ -163,18 +153,14 @@ func (r *DockerResolver) Inspect(ctx context.Context, imageRef string) (*ImageMe
 // not pull; the caller is expected to ensure the image is local first
 // (AnalyzeWithProgress does this).
 func (r *DockerResolver) ImageID(ctx context.Context, imageRef string) (string, error) {
-	inspect, err := r.cli.ImageInspect(ctx, imageRef, r.inspectOpts()...)
+	pin, err := r.pinImage(ctx, imageRef)
+	return pin.digest, err
+}
+
+func (r *DockerResolver) pinImage(ctx context.Context, imageRef string) (dockerImagePin, error) {
+	exportRef, inspect, err := r.inspectImage(ctx, imageRef)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return "", err
-		}
-		if isImageInspectNotFound(err) {
-			return "", &ErrImageNotFound{Ref: imageRef, Cause: err}
-		}
-		if isDaemonUnreachable(err) {
-			return "", r.daemonErr(err)
-		}
-		return "", fmt.Errorf("failed to inspect image %s: %w", imageRef, err)
+		return dockerImagePin{}, r.inspectError(imageRef, err)
 	}
 	// The default cache must not reuse an analysis of a foreign variant and
 	// bypass the native-platform pull in ResolveWithProgress. An explicit
@@ -182,28 +168,101 @@ func (r *DockerResolver) ImageID(ctx context.Context, imageRef string) (string, 
 	if r.platform == nil && !isImageDigestRef(imageRef) {
 		native := r.daemonPlatform(ctx)
 		if !PlatformsEqual(native, inspectedPlatform(inspect)) {
-			return "", fmt.Errorf("image %s has local platform %s, expected daemon platform %s",
+			return dockerImagePin{}, fmt.Errorf("image %s has local platform %s, expected daemon platform %s",
 				imageRef, FormatPlatform(inspectedPlatform(inspect)), FormatPlatform(native))
 		}
 	}
-	return inspect.ID, nil
+	pin := dockerImagePin{digest: inspect.ID, exportRef: exportRef, saveOpts: r.imageSaveOpts(ctx, imageRef)}
+	r.pinMu.Lock()
+	r.pin = pin
+	r.pinMu.Unlock()
+	return pin, nil
+}
+
+func (r *DockerResolver) inspectError(imageRef string, err error) error {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
+	case isImageInspectNotFound(err):
+		return &ErrImageNotFound{Ref: imageRef, Cause: err}
+	case isDaemonUnreachable(err):
+		return r.daemonErr(err)
+	default:
+		return fmt.Errorf("failed to inspect image %s: %w", imageRef, err)
+	}
 }
 
 func inspectedPlatform(inspect client.ImageInspectResult) *ocispec.Platform {
 	return &ocispec.Platform{OS: inspect.Os, Architecture: inspect.Architecture, Variant: inspect.Variant}
 }
 
-func (r *DockerResolver) inspectOpts() []client.ImageInspectOption {
-	if r.platform == nil {
-		return nil
+// inspectImage resolves the exportable parent before selecting a variant.
+// A containerd store may report a child manifest ID for scoped inspect,
+// while ImageSave resolves only the image record's top-level ID.
+func (r *DockerResolver) inspectImage(ctx context.Context, imageRef string) (string, client.ImageInspectResult, error) {
+	parent, err := r.cli.ImageInspect(ctx, imageRef)
+	if err != nil {
+		return "", parent, err
 	}
-	return []client.ImageInspectOption{
-		client.ImageInspectWithPlatform(r.platform),
+	exportRef := parent.ID
+	if exportRef == "" {
+		exportRef = imageRef
+	}
+	if r.platform == nil {
+		return exportRef, parent, nil
+	}
+	if !versions.LessThan(r.cli.ClientVersion(), "1.49") {
+		selected, err := r.cli.ImageInspect(ctx, exportRef, client.ImageInspectWithPlatform(r.platform))
+		if err != nil || r.matchesPlatform(inspectedPlatform(selected)) {
+			return exportRef, selected, err
+		}
+	} else if !versions.LessThan(r.cli.ClientVersion(), "1.48") {
+		// API 1.48 exposes locally available variants through the manifest
+		// list and still accepts a platform on ImageSave.
+		details, err := r.cli.ImageInspect(ctx, exportRef, client.ImageInspectWithManifests(true))
+		if err != nil {
+			return exportRef, details, err
+		}
+		for _, manifest := range details.Manifests {
+			if !manifest.Available || manifest.ImageData == nil {
+				continue
+			}
+			platform := &manifest.ImageData.Platform
+			if !r.matchesPlatform(platform) {
+				continue
+			}
+			// Use the parent identity. ImageSave selects the best matching
+			// manifest, and a request may match several compatible variants.
+			details.ID = parent.ID
+			details.Os, details.Architecture, details.Variant = platform.OS, platform.Architecture, r.platform.Variant
+			details.Size = manifest.Size.Total
+			return exportRef, details, nil
+		}
+		if len(details.Manifests) == 0 && r.matchesPlatform(inspectedPlatform(parent)) {
+			return exportRef, parent, nil
+		}
+	} else if r.matchesPlatform(inspectedPlatform(parent)) {
+		return exportRef, parent, nil
+	}
+	return exportRef, client.ImageInspectResult{}, &ErrPlatformNotInImage{
+		Ref: imageRef, Requested: FormatPlatform(r.platform),
 	}
 }
 
+func (r *DockerResolver) matchesPlatform(platform *ocispec.Platform) bool {
+	return platform.OS != "" && platform.Architecture != "" && PlatformsEqual(r.platform, platform)
+}
+
 func (r *DockerResolver) NewExtractor() Extractor {
-	return &DockerExtractor{cli: r.cli, saveOpts: r.imageSaveOpts}
+	r.pinMu.Lock()
+	pin := r.pin
+	r.pinMu.Unlock()
+	return &DockerExtractor{cli: r.cli, saveArgs: func(ctx context.Context, imageRef string) (string, []client.ImageSaveOption) {
+		if pin.digest != "" && imageRef == pin.digest {
+			return pin.exportRef, pin.saveOpts
+		}
+		return imageRef, r.imageSaveOpts(ctx, imageRef)
+	}}
 }
 
 func (r *DockerResolver) Resolve(ctx context.Context, imageRef string) ([]Layer, error) {
@@ -214,10 +273,17 @@ func (r *DockerResolver) ResolveWithProgress(ctx context.Context, imageRef strin
 	if err := r.ensureImageWithProgress(ctx, imageRef, progress); err != nil {
 		return nil, err
 	}
+	// Export an immutable daemon identity. Containerd stores can identify images
+	// by manifest/index digest, while the archive config has a different digest.
+	// Pinning before export also prevents a concurrent retag from changing bytes.
+	pin, err := r.pinImage(ctx, imageRef)
+	if err != nil {
+		return nil, err
+	}
 
 	emitProgress(progress, ProgressEvent{Phase: PhaseExporting})
 
-	rc, err := r.cli.ImageSave(ctx, []string{imageRef}, r.imageSaveOpts(ctx, imageRef)...)
+	rc, err := r.cli.ImageSave(ctx, []string{pin.exportRef}, pin.saveOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to export image %s: %w", imageRef, err)
 	}
@@ -225,7 +291,16 @@ func (r *DockerResolver) ResolveWithProgress(ctx context.Context, imageRef strin
 
 	emitProgress(progress, ProgressEvent{Phase: PhaseParsing})
 
-	return parseLayers(ctx, rc)
+	layers, err := parseLayers(ctx, rc)
+	if err != nil {
+		return nil, err
+	}
+	if pin.digest != "" {
+		for i := range layers {
+			layers[i].imageID = pin.digest
+		}
+	}
+	return layers, nil
 }
 
 // imageSaveOpts keeps analysis and layer extraction on the same platform.
@@ -310,37 +385,16 @@ func normalizeArch(kernelArch string) (arch, variant string) {
 
 // ensureImageWithProgress checks if the image exists locally; if not, pulls it with progress.
 func (r *DockerResolver) ensureImageWithProgress(ctx context.Context, imageRef string, progress chan<- ProgressEvent) error {
-	if isImageDigestRef(imageRef) {
-		_, err := r.cli.ImageInspect(ctx, imageRef, r.inspectOpts()...)
+	digestRef := isImageDigestRef(imageRef)
+	if digestRef || r.platform != nil {
+		_, _, err := r.inspectImage(ctx, imageRef)
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
+		if digestRef || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isDaemonUnreachable(err) {
+			return r.inspectError(imageRef, err)
 		}
-		if isImageInspectNotFound(err) {
-			return &ErrImageNotFound{Ref: imageRef, Cause: err}
-		}
-		if isDaemonUnreachable(err) {
-			return r.daemonErr(err)
-		}
-		return fmt.Errorf("failed to inspect image %s: %w", imageRef, err)
-	}
-
-	// A platform-scoped inspect can prove that the requested local variant
-	// exists. Reuse it without pulling local-only build tags from a registry.
-	// A missing/foreign variant (or unsupported inspect API) still needs a pull.
-	if r.platform != nil {
-		inspect, err := r.cli.ImageInspect(ctx, imageRef, r.inspectOpts()...)
-		if err == nil && inspect.Os != "" && inspect.Architecture != "" && PlatformsEqual(r.platform, inspectedPlatform(inspect)) {
-			return nil
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		if isDaemonUnreachable(err) {
-			return r.daemonErr(err)
-		}
+		// Tags can be pulled to make a missing local variant available.
 	}
 	var native *ocispec.Platform
 	if r.platform == nil {
@@ -673,7 +727,7 @@ func parseLayers(ctx context.Context, r io.Reader) ([]Layer, error) {
 		return nil, &ErrArchiveInfra{Op: "spooling image archive", Cause: err}
 	}
 
-	metadata, err := readImageArchiveMetadata(spool)
+	metadata, err := readImageArchiveMetadataContext(ctx, spool, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +744,11 @@ type imageArchiveMetadata struct {
 // readImageArchiveMetadata gives analysis, metadata, and extraction the same
 // first-image selection for Docker-save and standalone OCI layout archives.
 func readImageArchiveMetadata(spool *os.File) (*imageArchiveMetadata, error) {
-	manifestData, rootJSON, headers, err := scanResolveMetadata(spool)
+	return readImageArchiveMetadataContext(context.Background(), spool, nil)
+}
+
+func readImageArchiveMetadataContext(ctx context.Context, spool *os.File, offsets map[string]int64) (*imageArchiveMetadata, error) {
+	manifestData, rootJSON, headers, err := scanArchiveMetadata(ctx, spool, offsets)
 	if err != nil {
 		return nil, err
 	}
@@ -747,8 +805,10 @@ func parseLayersFromManifest(ctx context.Context, spool *os.File, manifest docke
 	}
 
 	layers := make([]Layer, len(manifest.Layers))
+	imageID := fmt.Sprintf("sha256:%x", sha256.Sum256(configData))
 	for i, layerPath := range manifest.Layers {
 		layers[i] = Layer{
+			imageID:  imageID,
 			Index:    i,
 			ID:       extractShortID(layerPath),
 			Size:     headers[layerPath],
@@ -908,10 +968,14 @@ func ociIndexToDockerManifest(rootJSON map[string][]byte, spool *os.File) (*dock
 // declared sizes for every entry. Layer / blob bodies are streamed past
 // without buffering.
 func scanResolveMetadata(spool *os.File) ([]byte, map[string][]byte, map[string]int64, error) {
+	return scanArchiveMetadata(context.Background(), spool, nil)
+}
+
+func scanArchiveMetadata(ctx context.Context, spool *os.File, offsets map[string]int64) ([]byte, map[string][]byte, map[string]int64, error) {
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
 		return nil, nil, nil, fmt.Errorf("seek spool: %w", err)
 	}
-	tr := tar.NewReader(bufio.NewReaderSize(spool, archiveReadBufferSize))
+	tr := tar.NewReader(archiveReadSeeker{File: spool, ctx: ctx})
 
 	var manifestData []byte
 	rootJSON := make(map[string][]byte)
@@ -930,7 +994,19 @@ func scanResolveMetadata(spool *os.File) ([]byte, map[string][]byte, map[string]
 		if entries > MaxArchiveEntries {
 			return nil, nil, nil, fmt.Errorf("invalid image archive: too many entries (limit %d)", MaxArchiveEntries)
 		}
+		_, duplicate := headers[hdr.Name]
 		headers[hdr.Name] = hdr.Size
+		if offsets != nil {
+			// Sparse entries have a different physical and logical layout.
+			delete(offsets, hdr.Name)
+			if !duplicate && hdr.Typeflag == tar.TypeReg && hdr.PAXRecords["GNU.sparse.map"] == "" && hdr.PAXRecords["GNU.sparse.major"] == "" && hdr.PAXRecords["GNU.sparse.size"] == "" {
+				offset, err := spool.Seek(0, io.SeekCurrent)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				offsets[hdr.Name] = offset
+			}
+		}
 
 		switch {
 		case hdr.Name == "manifest.json":
@@ -958,6 +1034,18 @@ func scanResolveMetadata(spool *os.File) ([]byte, map[string][]byte, map[string]
 		}
 	}
 	return manifestData, rootJSON, headers, nil
+}
+
+type archiveReadSeeker struct {
+	*os.File
+	ctx context.Context
+}
+
+func (r archiveReadSeeker) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.File.Read(p)
 }
 
 // readMetadataEntry reads a small archive descriptor (manifest.json, config,
@@ -998,19 +1086,8 @@ func readEntryFromSpool(spool *os.File, name string) ([]byte, error) {
 	}
 }
 
-// decompressIfGzip returns a reader that decompresses gzip data, or wraps raw
-// bytes directly. Docker 25+ OCI format stores layer blobs as gzip-compressed tar.
-// Callers must Close the returned reader.
-func decompressIfGzip(data []byte) (io.ReadCloser, error) {
-	if len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b {
-		return gzip.NewReader(bytes.NewReader(data))
-	}
-	return io.NopCloser(bytes.NewReader(data)), nil
-}
-
-// decompressIfGzipStream is the streaming variant of decompressIfGzip. It
-// peeks the first 2 bytes via a bufio.Reader and gzip-wraps the rest if the
-// gzip magic is present, otherwise returns the buffered reader unchanged.
+// decompressIfGzipStream peeks the first 2 bytes and gzip-wraps the stream if
+// the gzip magic is present, otherwise returns the buffered reader unchanged.
 // Callers must Close the returned reader.
 //
 // Use this for layer blobs that may be arbitrarily large (multi-GB ML model
