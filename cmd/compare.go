@@ -454,7 +454,7 @@ func allLayersShared(r *image.CompareResult) bool {
 		return false
 	}
 	for _, d := range r.LayerDiffs {
-		if d.Match != "shared" {
+		if d.Match != "shared" || d.BeforeIndex != d.AfterIndex {
 			return false
 		}
 	}

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional image-size and growth budgets in `.layerx.yaml`, with CI baseline checks and JSON/Markdown check reports.
 
 ### Fixed
+- Report changes when image layers are reordered, even if the image configuration is unchanged.
 - Export the selected Docker platform consistently, even when a tag changes during analysis.
 - Reject missing, ambiguous, or mismatched image layers and prevent stale archive results from affecting later comparisons.
 - Report invalid cache directories promptly and retry temporary file replacement failures during cache and JSON writes.
