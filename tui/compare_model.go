@@ -132,12 +132,10 @@ type compareModel struct {
 	result                           *image.CompareResult
 	checks                           []sizebudget.Result
 	checkError                       string
-	help                             bool
 	cursor, offset                   int
 	fileView                         bool
 	fileSort                         int
 	fileMetadata                     bool
-	fileHelp                         bool
 	fileIndex                        *compareFileIndex
 	fileFilter                       string
 	fileDirectory                    string
@@ -401,10 +399,16 @@ func (m compareModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // compareSize reserves the same chrome space for rendering and navigation.
 func (m compareModel) compareSize() (int, int) {
+	if !m.inFrame && m.usesCompareWorkspace() && (m.contentOpen || m.guideOpen || m.evidence != "" || m.pathEditing) {
+		return m.width - 4, m.height - 9
+	}
+	return m.browserSize()
+}
+
+// A resize behind an overlay must keep the selection visible when the
+// summary and tabs return.
+func (m compareModel) browserSize() (int, int) {
 	if !m.inFrame && m.usesCompareWorkspace() {
-		if m.contentOpen || m.guideOpen || m.evidence != "" || m.pathEditing {
-			return m.width - 4, m.height - 9
-		}
 		if m.height < 28 {
 			return m.width - 4, m.height - 11
 		}
@@ -587,14 +591,14 @@ func (m compareModel) compareBodyView() tea.View {
 }
 
 func (m compareModel) pageSize() int {
+	_, height := m.browserSize()
+	if m.usesCompareWorkspace() {
+		return max(1, height-3)
+	}
 	extra := len(m.checks)
 	if m.checkError != "" {
 		extra++
 	}
-	if m.help {
-		extra++
-	}
-	_, height := m.compareSize()
 	return max(1, height-8-extra)
 }
 
@@ -645,9 +649,6 @@ func (m compareModel) browserView() tea.View {
 	}
 	if m.checkError != "" {
 		lines = append(lines, "Size check: "+strconv.Quote(m.checkError))
-	}
-	if m.help {
-		lines = append(lines, "Ctrl+u/d half page; g/G ends; shared DiffID = identical; command match? = heuristic; pairs follow B order")
 	}
 	// Leave space for the column heading, selected row, its details, and footer.
 	lines = lines[:min(len(lines), max(0, m.height-4))]
@@ -856,23 +857,32 @@ func (m compareModel) compareFooter(width int) string {
 		if len(m.result.WasteDiffs) > 0 {
 			hints = append(hints, statusHint{"w", "waste"})
 		}
-		hints = append(hints, statusHint{"Enter", "files"}, statusHint{"?", "guide"}, statusHint{"Tab", "views"})
 		count := 0
 		if m.fileIndex != nil {
 			count = len(m.fileIndex.directories)
 		}
+		if count > 0 {
+			hints = append(hints, statusHint{"Enter", "files"})
+		}
+		hints = append(hints, statusHint{"?", "guide"}, statusHint{"Tab", "views"})
 		right = fmt.Sprintf("%d/%d areas", min(m.directoryCursor+1, count), count)
 	case m.fileView && m.fileFiltering:
 		hints = []statusHint{{"Enter", "apply"}, {"Esc", "clear"}, {"Ctrl+C", "exit"}}
 		right = "Editing path filter"
 	case m.fileView:
 		hints = []statusHint{{"Enter", "details"}, {"d", "text diff"}, {"p", "exact path"}, {"/", "filter"}, {"?", "guide"}, {"Tab", "views"}}
+		if m.fileCount() == 0 || m.fileIndex == nil {
+			hints = hints[2:]
+		}
 		if m.fileDirectory != "" || m.fileFilter != "" {
 			hints = append(hints, statusHint{"Esc", "all files"})
 		}
 		right = fmt.Sprintf("%d/%d files", min(m.fileCursor+1, m.fileCount()), m.fileCount())
 	default:
 		hints = []statusHint{{"Enter", "build step"}, {"↑↓", "move"}, {"c", "checks"}, {"?", "guide"}, {"Tab", "views"}}
+		if len(m.result.LayerDiffs) == 0 {
+			hints = hints[2:]
+		}
 		right = fmt.Sprintf("%d/%d pairs", min(m.cursor+1, len(m.result.LayerDiffs)), len(m.result.LayerDiffs))
 	}
 	if width < 40 {

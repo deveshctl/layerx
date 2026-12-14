@@ -109,6 +109,13 @@ func (m compareModel) fileCount() int {
 }
 
 func (m compareModel) filePageSize() int {
+	width, height := m.browserSize()
+	if m.usesCompareWorkspace() {
+		if width < 96 && m.fileMetadata {
+			return max(1, height-4)
+		}
+		return max(1, height-3)
+	}
 	extra := 0
 	if m.fileDirectory != "" {
 		extra++
@@ -116,14 +123,10 @@ func (m compareModel) filePageSize() int {
 	if m.fileFiltering || m.fileFilter != "" {
 		extra++
 	}
-	if m.fileHelp {
-		extra++
-	}
 	if m.fileIndex == nil {
 		extra++
 	}
-	_, height := m.compareSize()
-	return max(1, height-7-extra)
+	return max(1, height-4-extra)
 }
 
 func (m *compareModel) adjustFileViewport() {
@@ -174,8 +177,6 @@ func (m *compareModel) updateFileKeys(msg tea.KeyPressMsg) {
 		}
 	} else if msg.Code == 'm' {
 		m.fileMetadata = !m.fileMetadata
-	} else if key.Matches(msg, m.keys.Help) {
-		m.fileHelp = !m.fileHelp
 	} else {
 		switch {
 		case key.Matches(msg, m.keys.Down):
@@ -206,20 +207,14 @@ func (m compareModel) fileBrowserView() tea.View {
 	sortNames := [4]string{"path", "growth", "shrink", "largest changes"}
 	sum := m.result.FileSummary
 	lines := []string{
-		"File changes · s changes ranking · 1 opens layer sizes",
-		fmt.Sprintf("Added %d   Removed %d   Modified %d   +%s / -%s", sum.AddedCount, sum.RemovedCount, sum.ModifiedCount, sizebudget.Format(sum.BytesAdded), sizebudget.Format(sum.BytesRemoved)),
-		"Sizes and metadata only; same-size content changes may be absent.",
-		"Directory metadata is not compared.",
-		fmt.Sprintf("Order: %s · Enter details · d diff · p exact path", sortNames[m.fileSort]),
+		fmt.Sprintf("Files +%d −%d ~%d · +%s / −%s", sum.AddedCount, sum.RemovedCount, sum.ModifiedCount, sizebudget.Format(sum.BytesAdded), sizebudget.Format(sum.BytesRemoved)),
+		fmt.Sprintf("Order: %s · s rank · p exact path", sortNames[m.fileSort]),
 	}
 	if m.fileDirectory != "" {
 		lines = append(lines, "Directory: "+strconv.Quote(m.fileDirectory)+" · Esc shows all files")
 	}
 	if m.fileFiltering || m.fileFilter != "" {
 		lines = append(lines, m.compareFilterLabel(m.width))
-	}
-	if m.fileHelp {
-		lines = append(lines, "Enter details; d/v inspects text; Tab/1/2 switches views; s cycles ranking; m shows metadata; ? closes help.")
 	}
 	if m.fileIndex == nil {
 		lines = append(lines, "Building file views…")
@@ -238,8 +233,12 @@ func (m compareModel) fileBrowserView() tea.View {
 			marker = ">"
 		}
 		kind := [4]string{"  same", "+ added", "~ changed", "- removed"}[d.DiffType]
-		line := fmt.Sprintf("%s %s %s  ", marker, styleWithFg([4]color.Color{m.theme.Unchanged, m.theme.Added, m.theme.Modified, m.theme.Removed}[d.DiffType]).Render(compareColumn(kind, 9)), compareColumn(m.compareDelta(d.SizeDelta), 12))
-		if m.fileSort == 0 {
+		kindWidth := 9
+		if m.width < 60 {
+			kind, kindWidth = [4]string{" ", "+", "~", "−"}[d.DiffType], 1
+		}
+		line := fmt.Sprintf("%s %s %s  ", marker, styleWithFg([4]color.Color{m.theme.Unchanged, m.theme.Added, m.theme.Modified, m.theme.Removed}[d.DiffType]).Render(compareColumn(kind, kindWidth)), compareColumn(m.compareDelta(d.SizeDelta), 12))
+		if m.fileSort == 0 && m.width >= 60 {
 			line += "  " + strings.Repeat("  ", min(6, max(0, strings.Count(d.Path, "/")-1)))
 		} else {
 			line += "  "

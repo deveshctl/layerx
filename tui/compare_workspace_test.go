@@ -12,6 +12,58 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestCompareShortWorkspaceLayerRows(t *testing.T) {
+	r := &image.CompareResult{LayerDiffs: []image.LayerDiff{{}, {BeforeIndex: 1, AfterIndex: 1}}}
+	m := compareModel{result: r, theme: themeFor(""), width: 80, height: 20, keys: defaultKeys()}
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'G'})
+	out := ansi.Strip(next.View().Content)
+	assert.Contains(t, out, "#1 → #1")
+	assert.Contains(t, out, "#2 → #2")
+}
+
+func TestCompareResizeBehindGuide(t *testing.T) {
+	r := &image.CompareResult{}
+	for i := range 20 {
+		r.FileDiffs = append(r.FileDiffs, image.FileDiff{Path: fmt.Sprintf("/file-%02d", i)})
+	}
+	m := compareModel{result: r, theme: themeFor(""), width: 120, height: 40, keys: defaultKeys(), fileView: true}
+	m.fileIndex = buildCompareFileIndex(t.Context(), r.FileDiffs, [2]image.CompareImage{})().(compareFileIndexMsg).index
+	for _, msg := range []tea.Msg{tea.KeyPressMsg{Code: 'G'}, tea.KeyPressMsg{Code: '?'}, tea.WindowSizeMsg{Width: 80, Height: 20}, tea.KeyPressMsg{Code: tea.KeyEscape}} {
+		next, _ := m.Update(msg)
+		m = next.(compareModel)
+	}
+	assert.Contains(t, ansi.Strip(m.View().Content), "/file-19")
+}
+
+func TestCompareEmptyViewsOnlyOfferAvailableActions(t *testing.T) {
+	m := compareModel{result: image.CompareAnalysis(&image.Analysis{}, &image.Analysis{}),
+		fileIndex: &compareFileIndex{}, theme: themeFor(""), width: 110, height: 24}
+	out := ansi.Strip(m.View().Content)
+	assert.Contains(t, out, "No layers")
+	assert.NotContains(t, out, "Enter build step")
+	assert.NotContains(t, out, "Selected build step")
+	m.fileView = true
+	out = ansi.Strip(m.View().Content)
+	assert.Contains(t, out, "No file changes")
+	assert.Contains(t, out, "exact path")
+	assert.NotContains(t, out, "Enter details")
+}
+
+func TestCompareCompactFileListKeepsSelectionVisible(t *testing.T) {
+	r := image.CompareAnalysis(&image.Analysis{}, &image.Analysis{})
+	r.FileDiffs = []image.FileDiff{{Path: "/app/one"}, {Path: "/app/two"}}
+	m := compareModel{result: r, fileView: true, fileDirectory: "/app", fileFilter: "app", fileCursor: 1, theme: themeFor("")}
+	m.fileIndex = buildCompareFileIndex(t.Context(), r.FileDiffs, [2]image.CompareImage{})().(compareFileIndexMsg).index
+	m.rebuildFileFilter()
+	for _, size := range [][2]int{{38, 8}, {48, 16}, {76, 18}, {100, 24}} {
+		next, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m = next.(compareModel)
+		out := ansi.Strip(m.View().Content)
+		assert.Contains(t, out, "/app/two")
+		assert.NotContains(t, out, "Directory metadata is not compared.")
+	}
+}
+
 func TestCompareWorkspaceSelectionAcrossResize(t *testing.T) {
 	diffs := make([]image.FileDiff, 80)
 	for i := range diffs {

@@ -66,10 +66,16 @@ func compareDirectories(ctx context.Context, diffs []image.FileDiff) []compareDi
 }
 
 func (m compareModel) overviewPageSize() int {
-	_, h := m.compareSize()
+	width, h := m.browserSize()
 	extra := 0
 	if m.checkError != "" {
 		extra = 1
+	}
+	if m.usesCompareWorkspace() {
+		if width >= 96 {
+			return max(1, h-3)
+		}
+		return max(1, h-3-len(m.checks)-extra)
 	}
 	base := 11
 	if h < 16 {

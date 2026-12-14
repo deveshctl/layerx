@@ -288,57 +288,60 @@ func (m compareModel) workspaceFiles(page int) []string {
 		line := kind + " " + compareColumn(m.compareDelta(d.SizeDelta), 12) + " " + truncateMid(compareTextLine(d.Path), max(1, width-18))
 		left = append(left, m.workspaceSelected(line, i == m.fileCursor, width))
 	}
-	if m.width < 96 {
-		if m.fileCount() == 0 {
-			left = append(left, "No matching file changes.", "p compares an exact path, including same-size edits.")
+	if m.fileCount() == 0 && m.fileIndex != nil {
+		message := "No file changes in size or metadata."
+		if m.fileFilter != "" || m.fileDirectory != "" {
+			message = "No matching file changes. Esc clears the filter."
 		}
+		return append(left, message, "Press p to compare an exact path, including same-size edits.")
+	}
+	if m.width < 96 || m.fileIndex == nil {
 		return left
 	}
 	right := []string{m.workspaceTitle("File inspector"), styleWithFg(m.theme.MetaDim).Render("Enter details · d text diff"), ""}
-	if m.fileCount() == 0 {
-		left = append(left, "No matching file changes.", "p compares an exact path, including same-size edits.")
+	d := m.fileDiffAt(m.fileCursor)
+	rightWidth := m.width - width - 5
+	if m.height < 16 {
+		right = append(right, truncateMid(compareTextLine(d.Path), rightWidth))
 	} else {
-		d := m.fileDiffAt(m.fileCursor)
-		rightWidth := m.width - width - 5
-		if m.height < 16 {
-			right = append(right, truncateMid(compareTextLine(d.Path), rightWidth))
-		} else {
-			right = append(right, strings.Split(ansi.Wrap(compareTextLine(d.Path), rightWidth, "/"), "\n")...)
+		right = append(right, strings.Split(ansi.Wrap(compareTextLine(d.Path), rightWidth, "/"), "\n")...)
+	}
+	if len(metadata) > 0 {
+		right = append(right, metadata...)
+	}
+	right = append(right, "", "Before   "+sizebudget.Format(d.BeforeSize), "After    "+sizebudget.Format(d.AfterSize), "Change   "+m.compareDelta(d.SizeDelta), "")
+	if d.ChangeReason != "" {
+		right = append(right, "Changed: "+compareTextLine(d.ChangeReason), "")
+	}
+	if m.fileIndex != nil {
+		node := m.fileIndex.after[d.Path]
+		before := node == nil
+		if before {
+			node = m.fileIndex.before[d.Path]
 		}
-		if len(metadata) > 0 {
-			right = append(right, metadata...)
-		}
-		right = append(right, "", "Before   "+sizebudget.Format(d.BeforeSize), "After    "+sizebudget.Format(d.AfterSize), "Change   "+m.compareDelta(d.SizeDelta), "")
-		if d.ChangeReason != "" {
-			right = append(right, "Changed: "+compareTextLine(d.ChangeReason), "")
-		}
-		if m.fileIndex != nil {
-			node := m.fileIndex.after[d.Path]
-			before := node == nil
-			if before {
-				node = m.fileIndex.before[d.Path]
-			}
-			if node != nil {
-				for _, layer := range m.result.LayerDiffs {
-					index, command := layer.AfterIndex, layer.AfterCommand
-					if before {
-						index, command = layer.BeforeIndex, layer.BeforeCommand
-					}
-					if index == node.IntroducedInLayer {
-						right = append(right, m.workspaceTitle(fmt.Sprintf("Origin · layer %d", index+1)))
-						right = append(right, workspaceCommand(command, rightWidth, 4)...)
-						right = append(right, "")
-						break
-					}
+		if node != nil {
+			for _, layer := range m.result.LayerDiffs {
+				index, command := layer.AfterIndex, layer.AfterCommand
+				if before {
+					index, command = layer.BeforeIndex, layer.BeforeCommand
+				}
+				if index == node.IntroducedInLayer {
+					right = append(right, m.workspaceTitle(fmt.Sprintf("Origin · layer %d", index+1)))
+					right = append(right, workspaceCommand(command, rightWidth, 4)...)
+					right = append(right, "")
+					break
 				}
 			}
 		}
-		right = append(right, styleWithFg(m.theme.MetaDim).Render("Details open without reading content."))
 	}
+	right = append(right, styleWithFg(m.theme.MetaDim).Render("Details open without reading content."))
 	return m.workspaceColumns(left, right)
 }
 
 func (m compareModel) workspaceLayers(page int) []string {
+	if len(m.result.LayerDiffs) == 0 {
+		return []string{m.workspaceTitle("Build steps"), "", "No layers in either image."}
+	}
 	width := (m.width - 5) * 3 / 5
 	if m.width < 96 {
 		width = m.width
