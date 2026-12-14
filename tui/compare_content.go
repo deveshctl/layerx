@@ -449,7 +449,7 @@ func (m *compareModel) clampContentScroll() {
 	}
 	if m.content.maxWidth == 0 {
 		for _, row := range m.content.rows {
-			m.content.maxWidth = max(m.content.maxWidth, ansi.StringWidth(compareTextLine(row.before)), ansi.StringWidth(compareTextLine(row.after)))
+			m.content.maxWidth = max(m.content.maxWidth, ansi.StringWidth(previewLine(row.before)), ansi.StringWidth(previewLine(row.after)))
 			m.content.maxNarrowWidth = max(m.content.maxNarrowWidth, ansi.StringWidth(compareNarrowText(row)))
 		}
 	}
@@ -626,10 +626,10 @@ func (m compareModel) contentView() tea.View {
 						removed, added = '−', '+'
 					}
 					if r.beforeLine > 0 {
-						left = fmt.Sprintf("%4d%c %s", r.beforeLine, removed, ansi.Cut(compareTextLine(r.before), m.contentHOffset, m.contentHOffset+compareContentMaxLineBytes*4))
+						left = fmt.Sprintf("%4d%c %s", r.beforeLine, removed, ansi.Cut(previewLine(r.before), m.contentHOffset, m.contentHOffset+compareContentMaxLineBytes*4))
 					}
 					if r.afterLine > 0 {
-						right = fmt.Sprintf("%4d%c %s", r.afterLine, added, ansi.Cut(compareTextLine(r.after), m.contentHOffset, m.contentHOffset+compareContentMaxLineBytes*4))
+						right = fmt.Sprintf("%4d%c %s", r.afterLine, added, ansi.Cut(previewLine(r.after), m.contentHOffset, m.contentHOffset+compareContentMaxLineBytes*4))
 					}
 					left, right = compareColumn(left, column), compareColumn(right, column)
 					if compareRowChanged(r) {
@@ -642,7 +642,7 @@ func (m compareModel) contentView() tea.View {
 					if m.contentMode == compareModeAfter {
 						text, number = r.after, r.afterLine
 					}
-					lines = append(lines, fmt.Sprintf("%s %5d %s", marker, number, ansi.Cut(compareTextLine(text), m.contentHOffset, m.contentHOffset+compareContentMaxLineBytes*4)))
+					lines = append(lines, fmt.Sprintf("%s %5d %s", marker, number, ansi.Cut(previewLine(text), m.contentHOffset, m.contentHOffset+compareContentMaxLineBytes*4)))
 				} else {
 					prefix := "  "
 					if r.beforeLine == 0 {
@@ -654,7 +654,7 @@ func (m compareModel) contentView() tea.View {
 					}
 					text := compareNarrowText(r)
 					if r.beforeLine > 0 && r.afterLine > 0 && r.before != r.after {
-						text = styleWithFg(m.theme.Removed).Render(compareTextLine(r.before)) + " → " + styleWithFg(m.theme.Added).Render(compareTextLine(r.after))
+						text = styleWithFg(m.theme.Removed).Render(previewLine(r.before)) + " → " + styleWithFg(m.theme.Added).Render(previewLine(r.after))
 					}
 					lines = append(lines, marker+prefix+ansi.Cut(text, m.contentHOffset, m.contentHOffset+compareContentMaxLineBytes*8))
 				}
@@ -723,12 +723,29 @@ func compareInspectionMeta(n *image.FileNode, a *image.Analysis, label string) s
 
 // Escape terminal controls without surrounding every ordinary text line in quotes.
 func compareTextLine(text string) string {
+	return escapeCompareLine(text, false)
+}
+
+func previewLine(text string) string {
+	return escapeCompareLine(text, true)
+}
+
+func escapeCompareLine(text string, preview bool) string {
 	var out strings.Builder
 	for _, r := range text {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			quoted := strconv.QuoteRune(r)
+			if preview {
+				out.WriteRune('⟨')
+			}
 			out.WriteString(quoted[1 : len(quoted)-1])
+			if preview {
+				out.WriteRune('⟩')
+			}
 		} else {
+			if preview && r == '⟨' {
+				out.WriteRune(r) // Double literal opening markers.
+			}
 			out.WriteRune(r)
 		}
 	}
@@ -737,10 +754,10 @@ func compareTextLine(text string) string {
 
 func compareNarrowText(row compareContentRow) string {
 	if row.beforeLine > 0 && row.afterLine > 0 && row.before != row.after {
-		return compareTextLine(row.before) + " → " + compareTextLine(row.after)
+		return previewLine(row.before) + " → " + previewLine(row.after)
 	}
 	if row.afterLine > 0 {
-		return compareTextLine(row.after)
+		return previewLine(row.after)
 	}
-	return compareTextLine(row.before)
+	return previewLine(row.before)
 }

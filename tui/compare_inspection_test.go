@@ -175,6 +175,17 @@ func TestCompareInspectionDiffChangeNavigation(t *testing.T) {
 	assert.Equal(t, 1, m.contentCursor)
 }
 
+func TestComparePreviewDistinguishesLiteralEscapes(t *testing.T) {
+	assert.Equal(t, `x⟨\t⟩y`, previewLine("x\ty"))
+	assert.Equal(t, `x⟨⟨\t⟩y`, previewLine(`x⟨\t⟩y`))
+	assert.Equal(t, `printf '\n'`, previewLine(`printf '\n'`))
+	for _, pair := range [][2]string{{"x\ty", `x\ty`}, {"\x1b", `\x1b`}, {"\u202e", `\u202e`}} {
+		real, literal := pair[0], pair[1]
+		assert.NotEqual(t, compareNarrowText(compareContentRow{before: real, beforeLine: 1}),
+			compareNarrowText(compareContentRow{before: literal, beforeLine: 1}))
+	}
+}
+
 func TestComparePreviewPreservesSourcePunctuation(t *testing.T) {
 	source := `echo "$PATH"; printf '\n'`
 	assert.Equal(t, source, compareTextLine(source))
