@@ -92,6 +92,26 @@ func TestCompareFilePathCannotAddTerminalLines(t *testing.T) {
 	assert.LessOrEqual(t, len(strings.Split(out, "\n")), 10)
 }
 
+func BenchmarkCompareFileFilter(b *testing.B) {
+	for _, count := range []int{10000, 100000, 500000} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			diffs := make([]image.FileDiff, count)
+			for i := range diffs {
+				diffs[i] = image.FileDiff{Path: fmt.Sprintf("/usr/lib/pkg/%06d", i), SizeDelta: int64(i%1000 - 500)}
+			}
+			index := buildCompareFileIndex(b.Context(), diffs, [2]image.CompareImage{})().(compareFileIndexMsg).index
+			m := compareModel{result: &image.CompareResult{FileDiffs: diffs}, fileIndex: index, fileSort: 3}
+			b.ReportAllocs()
+			for b.Loop() {
+				m.fileFilter = ""
+				for _, r := range "/01234" {
+					m.updateFileFilter(tea.KeyPressMsg{Code: r, Text: string(r)})
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkCompareFileIndex150k(b *testing.B) {
 	diffs := make([]image.FileDiff, 150000)
 	for i := range diffs {
@@ -128,6 +148,19 @@ func BenchmarkCompareFileView150k(b *testing.B) {
 	for b.Loop() {
 		_ = compareFileBenchmarkModel.View()
 	}
+}
+
+func TestCompareFilterNonTextKeyKeepsSelection(t *testing.T) {
+	m := compareModel{result: &image.CompareResult{FileDiffs: []image.FileDiff{{Path: "/ab"}, {Path: "/ac"}}}}
+	m.updateFileFilter(tea.KeyPressMsg{Text: "/a"})
+	m.fileCursor = 1
+	m.updateFileFilter(tea.KeyPressMsg{Code: tea.KeyLeft})
+	assert.Equal(t, 1, m.fileCursor)
+	m.updateFileFilter(tea.KeyPressMsg{Text: "c"})
+	require.Equal(t, 1, m.fileCount())
+	assert.Equal(t, "/ac", m.fileDiffAt(0).Path)
+	m.updateFileFilter(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	assert.Equal(t, 2, m.fileCount())
 }
 
 func TestComparePathFilter(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image/color"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -303,6 +304,7 @@ func (m *compareModel) rebuildFileFilter() {
 	}
 }
 func (m *compareModel) updateFileFilter(msg tea.KeyPressMsg) {
+	narrow := false
 	switch msg.Code {
 	case tea.KeyEnter:
 		m.fileFiltering = false
@@ -317,8 +319,19 @@ func (m *compareModel) updateFileFilter(msg tea.KeyPressMsg) {
 			m.fileFilter = m.fileFilter[:len(m.fileFilter)-n]
 		}
 	default:
+		if msg.Text == "" {
+			return
+		}
+		narrow = m.fileFilter != "" || m.fileDirectory != ""
 		m.fileFilter += msg.Text
 	}
-	m.rebuildFileFilter()
+	if narrow {
+		// Appending text can only remove matches. Keep their ranking.
+		m.fileFiltered = slices.DeleteFunc(m.fileFiltered, func(i int) bool {
+			return !strings.Contains(m.result.FileDiffs[i].Path, m.fileFilter)
+		})
+	} else {
+		m.rebuildFileFilter()
+	}
 	m.fileCursor, m.fileOffset = 0, 0
 }
