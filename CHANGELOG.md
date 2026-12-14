@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Export the selected Docker platform consistently, even when a tag changes during analysis.
 - Reject missing, ambiguous, or mismatched image layers and prevent stale archive results from affecting later comparisons.
 - Report invalid cache directories promptly and retry temporary file replacement failures during cache and JSON writes.
-- Updated to Go 1.27.4 for standard library security fixes.
+- Updated to Go 1.27.5 for standard library security fixes.
 - Go patch releases get their own update PRs so security fixes can land between monthly dependency updates.
 - Restore the terminal on hangup and reduce memory use when extracting files.
 - Reject empty YAML size limits instead of silently skipping their checks.
