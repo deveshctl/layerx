@@ -17,10 +17,12 @@ type compareContentExtractor struct {
 	image.Extractor
 	data   []byte
 	gotRef string
+	cursor int
 	block  bool
 }
 
-func (e *compareContentExtractor) ExtractBoundedFromLayer(ctx context.Context, ref, _ string, _ int, max int64) ([]byte, error) {
+func (e *compareContentExtractor) ExtractBoundedFromLayer(ctx context.Context, ref, _ string, cursor int, max int64) ([]byte, error) {
+	e.cursor = cursor
 	e.gotRef = ref
 	if e.block {
 		<-ctx.Done()
@@ -45,6 +47,25 @@ func (r *compareContentResolver) ImageID(context.Context, string) (string, error
 	return r.digest, nil
 }
 func (r *compareContentResolver) NewExtractor() image.Extractor { return r.extractor }
+
+func TestComparePreviewStartsAtLastWrite(t *testing.T) {
+	inputs, results := inspectionInputs([2][]byte{[]byte("new"), nil})
+	layers := make([]image.Layer, 4)
+	for i := range layers {
+		layers[i].Tree = image.NewFileTree()
+	}
+	for _, i := range []int{0, 2} {
+		layers[i].Tree.Root.AddChild(&image.FileNode{Name: "file", Path: "/file", Size: 3})
+	}
+	results[0].Analysis.Layers = layers
+	results[0].Analysis.StackedTrees = image.Stack(layers)
+	node := comparePathNode(results[0].Analysis, "/file")
+	require.NotNil(t, node)
+	require.Zero(t, node.IntroducedInLayer)
+	_, err := loadCompareContent(t.Context(), image.FileDiff{Path: "/file", DiffType: image.Removed}, node, nil, inputs, results)
+	require.Empty(t, err)
+	assert.Equal(t, 2, inputs[0].Resolver.(*compareContentResolver).extractor.cursor)
+}
 
 func TestCompareContentBoundedAndPinned(t *testing.T) {
 	inputs := [2]image.CompareInput{}

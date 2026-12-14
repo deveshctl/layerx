@@ -139,7 +139,10 @@ func comparePathNode(a *image.Analysis, name string) *image.FileNode {
 	if a == nil || len(a.StackedTrees) == 0 {
 		return nil
 	}
-	tree := a.StackedTrees[len(a.StackedTrees)-1]
+	return compareTreeFile(a.StackedTrees[len(a.StackedTrees)-1], name)
+}
+
+func compareTreeFile(tree *image.FileTree, name string) *image.FileNode {
 	if tree == nil {
 		return nil
 	}
@@ -248,7 +251,17 @@ func loadCompareContentCached(ctx context.Context, d image.FileDiff, before, aft
 		if err != nil || current != pin {
 			return content, fmt.Sprintf("Image %c: image changed since analysis", 'A'+side)
 		}
-		bytes, err := extractor.ExtractBoundedFromLayer(ctx, pin, d.Path, len(results[side].Analysis.Layers)-1, compareContentMaxBytes)
+		// The final tree established that the file is live. Skip unrelated
+		// layers above its last write, which may differ from its introduction.
+		layers := results[side].Analysis.Layers
+		cursor := len(layers) - 1
+		for cursor > 0 && layers[cursor].Tree != nil && compareTreeFile(layers[cursor].Tree, d.Path) == nil {
+			if err := ctx.Err(); err != nil {
+				return content, err.Error()
+			}
+			cursor--
+		}
+		bytes, err := extractor.ExtractBoundedFromLayer(ctx, pin, d.Path, cursor, compareContentMaxBytes)
 		if err != nil {
 			return content, fmt.Sprintf("Image %c: %v", 'A'+side, err)
 		}
