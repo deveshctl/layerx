@@ -362,8 +362,10 @@ func (m compareModel) workspaceLayers(page int) []string {
 		rightWidth := m.width - width - 5
 		for i, command := range []string{d.BeforeCommand, d.AfterCommand} {
 			label := []string{"Before", "After"}[i]
-			if command == "" {
+			if []int{d.BeforeIndex, d.AfterIndex}[i] < 0 {
 				command = "Absent"
+			} else if command == "" {
+				command = missingLayerCommand
 			}
 			right = append(right, m.workspaceTitle(label))
 			right = append(right, workspaceCommand(command, rightWidth, max(2, (m.height-8)/2))...)

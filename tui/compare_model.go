@@ -698,9 +698,14 @@ func compareLayerNumber(index int) string {
 	return fmt.Sprintf("#%d", index+1)
 }
 
+const missingLayerCommand = "Command unavailable"
+
 func compareLayerText(index int, command string) string {
 	if index < 0 {
 		return "— absent"
+	}
+	if command == "" {
+		return compareLayerNumber(index) + " " + missingLayerCommand
 	}
 	return compareLayerNumber(index) + " " + strconv.Quote(command)
 }

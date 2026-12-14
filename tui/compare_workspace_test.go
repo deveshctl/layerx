@@ -12,6 +12,27 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestCompareLayerWithoutCommand(t *testing.T) {
+	for _, pair := range []image.LayerDiff{
+		{BeforeIndex: 0, AfterIndex: 0, AfterCommand: "COPY app /app"},
+		{BeforeIndex: -1, AfterIndex: 0},
+		{BeforeIndex: 0, AfterIndex: -1},
+	} {
+		m := compareModel{result: &image.CompareResult{LayerDiffs: []image.LayerDiff{pair}},
+			theme: themeFor(""), width: 120, height: 30, keys: defaultKeys()}
+		out := ansi.Strip(m.View().Content)
+		assert.Contains(t, out, "Command unavailable")
+		if pair.AfterCommand != "" {
+			assert.Contains(t, out, pair.AfterCommand)
+			assert.NotContains(t, out, "Absent")
+		} else {
+			assert.Equal(t, 1, strings.Count(out, "Absent"))
+		}
+		details, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		assert.Contains(t, ansi.Strip(details.View().Content), "#1 Command unavailable")
+	}
+}
+
 func TestCompareShortWorkspaceLayerRows(t *testing.T) {
 	r := &image.CompareResult{LayerDiffs: []image.LayerDiff{{}, {BeforeIndex: 1, AfterIndex: 1}}}
 	m := compareModel{result: r, theme: themeFor(""), width: 80, height: 20, keys: defaultKeys()}
