@@ -268,6 +268,11 @@ func (m compareModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Code == '2' {
 				m.overview = false
 				m.fileView = true
+				if m.fileDirectory != "" {
+					m.fileDirectory = ""
+					m.rebuildFileFilter()
+					m.fileCursor, m.fileOffset = 0, 0
+				}
 				return m, nil
 			}
 			if msg.Code == 'c' && !m.fileView {

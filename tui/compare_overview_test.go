@@ -28,6 +28,19 @@ func TestCompareDirectoryInvestigation(t *testing.T) {
 	assert.True(t, m.fileView)
 	assert.False(t, m.overview)
 	assert.Equal(t, 2, m.fileCount())
+	scoped := m
+	scoped.fileFilter = "/"
+	scoped.rebuildFileFilter()
+	scoped.fileCursor = 1
+	for _, key := range []rune{'3', '2'} {
+		next, _ = scoped.Update(tea.KeyPressMsg{Code: key})
+		scoped = next.(compareModel)
+	}
+	assert.Equal(t, 3, scoped.fileCount(), "2 opens all changed files")
+	assert.Empty(t, scoped.fileDirectory)
+	assert.Equal(t, "/", scoped.fileFilter)
+	assert.Zero(t, scoped.fileCursor)
+	assert.Zero(t, scoped.fileOffset)
 	m.updateFileKeys(tea.KeyPressMsg{Code: 's'})
 	assert.Equal(t, "/usr/lib/pkg/a.so", m.fileDiffAt(0).Path)
 	m.updateFileKeys(tea.KeyPressMsg{Code: tea.KeyEscape})
