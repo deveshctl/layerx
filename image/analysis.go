@@ -1,6 +1,7 @@
 package image
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -85,6 +86,19 @@ func AnalyzeWithOptions(ctx context.Context, resolver Resolver, imageRef string,
 		// without caching — never block the run.
 	}
 
+	var archiveKey string
+	if archive, ok := resolver.(*ArchiveResolver); ok && cacheRoot != "" {
+		// Bind fingerprinting and parsing to the same file snapshot.
+		pinned, err := archive.pinSnapshot()
+		if err != nil {
+			return nil, err
+		}
+		resolver = pinned
+		archiveKey, err = pinned.cacheKey(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	digest, digestErr := resolver.ImageID(ctx, imageRef)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -97,7 +111,7 @@ func AnalyzeWithOptions(ctx context.Context, resolver Resolver, imageRef string,
 		analyzedDigest string
 	)
 	if canCache && !opts.NoCache {
-		cached, ok, loadErr := loadCacheWithPlatform(cacheRoot, digest, opts.Platform)
+		cached, ok, loadErr := loadCacheWithPlatform(cacheRoot, cmp.Or(archiveKey, digest), opts.Platform)
 		if loadErr != nil && !errors.Is(loadErr, errBadDigest) {
 			emitCacheWarn(opts.Progress, fmt.Sprintf("cache load failed: %v", loadErr))
 		}
@@ -149,7 +163,7 @@ func AnalyzeWithOptions(ctx context.Context, resolver Resolver, imageRef string,
 				emitCacheWarn(opts.Progress,
 					"cache write skipped: image digest changed during analysis (concurrent pull?)")
 			default:
-				if err := saveCacheWithPlatform(cacheRoot, postDigest, opts.Platform, imageRef, layers, opts.Progress); err != nil {
+				if err := saveCacheWithPlatform(cacheRoot, cmp.Or(archiveKey, postDigest), opts.Platform, imageRef, layers, opts.Progress); err != nil {
 					emitCacheWarn(opts.Progress, fmt.Sprintf("cache write failed: %v", err))
 				}
 			}

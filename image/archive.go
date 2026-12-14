@@ -261,6 +261,25 @@ func (r *ArchiveResolver) ImageID(ctx context.Context, imageRef string) (string,
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
+// cacheKey isolates archives even when a stale or legacy config describes
+// different layers. ImageID remains the public config digest.
+func (r *ArchiveResolver) cacheKey(ctx context.Context) (string, error) {
+	f, err := openArchive(r.path, r.snapshot)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	hash := sha256.New()
+	hash.Write([]byte("layerx-archive-v1\x00"))
+	if _, err := copyCtx(ctx, hash, f); err != nil {
+		return "", err
+	}
+	if err := checkArchiveSnapshot(f, r.snapshot); err != nil {
+		return "", err
+	}
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
+}
+
 func (r *ArchiveResolver) NewExtractor() Extractor {
 	return &ArchiveExtractor{path: r.path, snapshot: r.snapshot}
 }

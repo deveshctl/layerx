@@ -6,9 +6,11 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,6 +65,45 @@ func buildSimpleLayerTar(t *testing.T, files map[string][]byte) []byte {
 	}
 	require.NoError(t, tw.Close())
 	return buf.Bytes()
+}
+
+func TestArchiveCacheContentIdentity(t *testing.T) {
+	ctx := t.Context()
+	valid := buildSimpleLayerTar(t, map[string][]byte{"file": []byte("old")})
+	changed := buildSimpleLayerTar(t, map[string][]byte{"file": []byte("new")})
+	config := fmt.Appendf(nil, `{"rootfs":{"diff_ids":["sha256:%x"]}}`, sha256.Sum256(valid))
+	analyze := func(cfg, layer []byte, opts AnalyzeOptions) (*Analysis, error) {
+		path := writeArchive(t, map[string][]byte{
+			"manifest.json": []byte(`[{"Config":"config.json","Layers":["layer.tar"]}]`),
+			"config.json":   cfg, "layer.tar": layer,
+		})
+		return AnalyzeWithOptions(ctx, NewArchiveResolver(path), path, opts)
+	}
+	opts := AnalyzeOptions{CacheRoot: t.TempDir()}
+	original, err := analyze(config, valid, opts)
+	require.NoError(t, err)
+	for _, cold := range []bool{false, true} {
+		opts.NoCache = cold
+		_, err = analyze(config, changed, opts)
+		assert.ErrorContains(t, err, "diff_id")
+	}
+	opts.NoCache = false
+	again, err := analyze(config, valid, opts)
+	require.NoError(t, err)
+	assert.Equal(t, original.Layers[0].DiffID, again.Layers[0].DiffID)
+	_, err = analyze([]byte(`{"rootfs":{"diff_ids":[]}}`), valid, opts)
+	assert.ErrorContains(t, err, "diff_id")
+	// Legacy config with no declared DiffIDs still needs separate cache entries.
+	a, err := analyze([]byte("{}"), valid, opts)
+	require.NoError(t, err)
+	b, err := analyze([]byte("{}"), changed, opts)
+	require.NoError(t, err)
+	assert.Equal(t, a.Digest, b.Digest)
+	assert.NotEqual(t, a.Layers[0].DiffID, b.Layers[0].DiffID)
+	other := fmt.Appendf(nil, `{"rootfs":{"diff_ids":["sha512:%x"]}}`, sha512.Sum512(valid))
+	verified, err := analyze(other, gzipBytes(t, valid), opts)
+	require.NoError(t, err)
+	assert.Equal(t, original.Layers[0].DiffID, verified.Layers[0].DiffID)
 }
 
 func TestArchiveDuplicatePhysicalEntries(t *testing.T) {
@@ -306,9 +347,11 @@ func TestAnalyzeRejectsMissingArchiveConfigWithWarmCache(t *testing.T) {
 	}
 	valid := writeArchive(t, files)
 	opts := AnalyzeOptions{CacheRoot: t.TempDir()}
-	analysis, err := AnalyzeWithOptions(t.Context(), NewArchiveResolver(valid), valid, opts)
+	_, err = AnalyzeWithOptions(t.Context(), NewArchiveResolver(valid), valid, opts)
 	require.NoError(t, err)
-	_, hit, err := loadCache(opts.CacheRoot, analysis.Digest)
+	key, err := NewArchiveResolver(valid).cacheKey(t.Context())
+	require.NoError(t, err)
+	_, hit, err := loadCache(opts.CacheRoot, key)
 	require.NoError(t, err)
 	require.True(t, hit)
 

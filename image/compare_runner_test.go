@@ -333,12 +333,15 @@ func TestAnalyzePairKeepsExportedIdentityWhenArchiveChanges(t *testing.T) {
 		assert.Equal(t, oldID, pair[0].Analysis.Digest)
 		assert.Equal(t, newID, pair[1].Digest)
 		assert.Equal(t, "old", pair[0].Analysis.Layers[0].Command)
-		cached, ok, err := loadCache(cache, newID)
+		key, err := NewArchiveResolver(replacement).cacheKey(t.Context())
+		require.NoError(t, err)
+		cached, ok, err := loadCache(cache, key)
 		require.NoError(t, err)
 		require.True(t, ok)
 		assert.Equal(t, "new", cached[0].Command, "the old export must not poison the replacement cache")
 	}
 }
+
 func TestCompareFilesystemMatchesFullAnalysis(t *testing.T) {
 	layers := []Layer{
 		{Tree: makeTree(makeFile("payload", "/payload", 100), makeDir("cache", "/cache", makeFile("old", "/cache/old", 30)))},
@@ -348,9 +351,29 @@ func TestCompareFilesystemMatchesFullAnalysis(t *testing.T) {
 		{Tree: makeTree(makeFile(".wh.payload", "/.wh.payload", 0), makeFile("cache", "/cache", 70))},
 		{Tree: makeTree(makeFile("payload", "/payload", 80), makeDir("cache", "/cache", makeFile("fresh", "/cache/fresh", 42)))},
 	}
+	// Check each intermediate snapshot too, including when the original
+	// payload survives only through an alias, and after deletion.
+	for i := range layers {
+		checkCompareSnapshot(t, layers[:i+1])
+	}
+	for _, order := range [][]int{
+		{0, 4, 3, 5, 1, 2}, // delete, recreate, link and overwrite
+		{0, 1, 4, 5, 4, 5}, // repeated file/directory transitions
+		{3, 0, 2, 3, 2, 4}, // empty base and repeated opaque writes
+	} {
+		var sequence []Layer
+		for _, i := range order {
+			sequence = append(sequence, layers[i])
+		}
+		checkCompareSnapshot(t, sequence)
+	}
+}
+
+func checkCompareSnapshot(t *testing.T, layers []Layer) {
+	t.Helper()
 	full, err := AnalyzeWithOptions(t.Context(), &mockResolver{layers: append([]Layer(nil), layers...)}, "image", AnalyzeOptions{CacheRoot: t.TempDir()})
 	require.NoError(t, err)
-	lean, err := AnalyzeWithOptions(t.Context(), &mockResolver{layers: layers}, "image", AnalyzeOptions{CacheRoot: t.TempDir(), compareOnly: true})
+	lean, err := AnalyzeWithOptions(t.Context(), &mockResolver{layers: append([]Layer(nil), layers...)}, "image", AnalyzeOptions{CacheRoot: t.TempDir(), compareOnly: true})
 	require.NoError(t, err)
 	require.Len(t, lean.StackedTrees, 1)
 	require.Empty(t, lean.AggregatedTrees)
@@ -358,4 +381,5 @@ func TestCompareFilesystemMatchesFullAnalysis(t *testing.T) {
 	assert.Equal(t, EfficiencyFromAnalysis(full), EfficiencyFromAnalysis(lean))
 	assert.Equal(t, collectLiveFiles(finalStacked(full)), collectLiveFiles(finalStacked(lean)))
 	assert.Equal(t, CompareAnalysis(full, full), CompareAnalysis(full, lean))
+	assert.Equal(t, CompareAnalysis(nil, full), CompareAnalysis(nil, lean))
 }

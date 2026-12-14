@@ -3,12 +3,13 @@ package image
 import (
 	"archive/tar"
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"strings"
@@ -810,6 +811,9 @@ func parseLayersFromManifest(ctx context.Context, spool *os.File, manifest docke
 		return nil, fmt.Errorf("invalid image archive: cannot parse config: %w", err)
 	}
 
+	if ids := config.RootFS.DiffIDs; ids != nil && len(ids) != len(manifest.Layers) {
+		return nil, fmt.Errorf("config declares %d diff_ids for %d layers", len(ids), len(manifest.Layers))
+	}
 	var commands []string
 	for _, entry := range config.History {
 		if !entry.EmptyLayer {
@@ -868,16 +872,6 @@ func parseLayersFromManifest(ctx context.Context, spool *os.File, manifest docke
 		if !want {
 			continue
 		}
-		if hdr.Size == 0 {
-			// Empty blob: assign an empty tree to every referencing index so
-			// the nil-tree guard below does not reject a legitimate empty layer.
-			empty, _ := ParseLayerTar(io.LimitReader(bytes.NewReader(nil), 0))
-			for _, idx := range indices {
-				layers[idx].Tree = empty
-				layers[idx].DiffID = fmt.Sprintf("sha256:%x", sha256.Sum256(nil))
-			}
-			continue
-		}
 		dec, err := decompressIfGzipStream(tr)
 		if err != nil {
 			return nil, fmt.Errorf("decompressing layer %s: %w", hdr.Name, err)
@@ -888,6 +882,30 @@ func parseLayersFromManifest(ctx context.Context, spool *os.File, manifest docke
 		// on the same reader so the analysis path is as bomb-resistant as the
 		// extraction path.
 		counter := &layerStream{ctx: ctx, reader: io.LimitReader(dec, MaxLayerBlobSize+1), hash: sha256.New()}
+		// Keep LayerX's canonical SHA-256 DiffID. Compute other declared
+		// OCI hashes only when needed, in the same decompression pass.
+		var extra map[string]hash.Hash
+		if ids := config.RootFS.DiffIDs; ids != nil {
+			for _, idx := range indices {
+				algo, _, _ := strings.Cut(ids[idx], ":")
+				if algo == "sha256" || extra[algo] != nil {
+					continue
+				}
+				if extra == nil {
+					extra = make(map[string]hash.Hash)
+				}
+				switch algo {
+				case "sha384":
+					extra[algo] = sha512.New384()
+				case "sha512":
+					extra[algo] = sha512.New()
+				default:
+					dec.Close()
+					return nil, fmt.Errorf("unsupported diff_id algorithm %q", algo)
+				}
+				counter.reader = io.TeeReader(counter.reader, extra[algo])
+			}
+		}
 		tree, parseErr := ParseLayerTar(counter)
 		if parseErr == nil {
 			_, parseErr = io.Copy(io.Discard, counter)
@@ -903,6 +921,16 @@ func parseLayersFromManifest(ctx context.Context, spool *os.File, manifest docke
 			layers[idx].Tree = tree
 			layers[idx].UncompressedSize = counter.bytes
 			layers[idx].DiffID = fmt.Sprintf("sha256:%x", counter.hash.Sum(nil))
+			if ids := config.RootFS.DiffIDs; ids != nil {
+				actual := layers[idx].DiffID
+				algo, _, _ := strings.Cut(ids[idx], ":")
+				if h := extra[algo]; h != nil {
+					actual = fmt.Sprintf("%s:%x", algo, h.Sum(nil))
+				}
+				if ids[idx] != actual {
+					return nil, fmt.Errorf("layer %d diff_id does not match config", idx)
+				}
+			}
 		}
 	}
 
@@ -1163,6 +1191,9 @@ func ociDigestToPath(digest string) string {
 }
 
 type imageConfig struct {
+	RootFS struct {
+		DiffIDs []string `json:"diff_ids"`
+	} `json:"rootfs"`
 	OS           string               `json:"os"`
 	Architecture string               `json:"architecture"`
 	Variant      string               `json:"variant"`

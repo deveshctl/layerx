@@ -10,7 +10,9 @@ import (
 // (or when the parse output produced by docker.go/parseLayers changes in a
 // way that affects what we persist). Do NOT bump for stack.go or size.go
 // changes — those run on every load and are not persisted.
-const SchemaVersion = 3
+// Version 4 discards entries from before archive and engine identities
+// were isolated. A stale archive could previously populate an engine slot.
+const SchemaVersion = 4
 
 type cacheEnvelope struct {
 	Digest        string
