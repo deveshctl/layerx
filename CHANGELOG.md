@@ -8,27 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Interactive image comparison (`compare -i`) with cancellable loading, regression and size-budget results, paired layers, sortable and filterable file changes, and bounded text differences.
+- Use `compare -i` to investigate image growth, browse layers and changed files, compare text, and review size budgets.
 - PR checklist and bug report and feature request forms, with guidance for private security reports.
 - Optional image-size and growth budgets in `.layerx.yaml`, with CI baseline checks and JSON/Markdown check reports.
 
 ### Fixed
-- Fix platform-pinned Docker comparisons and keep layer rows visible in short terminals.
-- Keep text previews tied to the analyzed image, show equal-size text edits on request, and preserve comparison results when exiting.
-- Reject archives with missing config blobs even with a warm cache, and report invalid cache directories promptly.
-- Interactive Compare now explains waste and platform differences, keeps checks and layer details available in narrow terminals, and supports exact-path text comparisons without clearing filters.
+- Export the selected Docker platform consistently, even when a tag changes during analysis.
+- Reject missing, ambiguous, or mismatched image layers and prevent stale archive results from affecting later comparisons.
+- Report invalid cache directories promptly and retry temporary file replacement failures during cache and JSON writes.
 - Updated to Go 1.27.4 for standard library security fixes.
 - Go patch releases get their own update PRs so security fixes can land between monthly dependency updates.
-- Fix shifted comparison help keys and text line endings, reduce extraction memory use, and improve Windows cache and JSON export reliability.
-- Accept 1,500-line text files, reject archives with missing layers even with a warm cache, and restore the terminal on hangup.
-- Keep large interactive comparisons responsive, reuse Docker exports for file previews, and make long paths and preview failures easier to inspect.
-- Avoid intermittent comparison cache warnings when both images share a digest on Windows.
+- Restore the terminal on hangup and reduce memory use when extracting files.
 - Reject empty YAML size limits instead of silently skipping their checks.
 - Platform-pinned checks can reuse matching locally built images without trying to pull their tags from a registry.
 
 ### Changed
-- Make comparison help clearer and scrollable, honor theme and background settings throughout, and preserve compact shortcuts, diff colors and file metadata.
-- Redesign interactive comparisons with LayerX styling, a guided overview, directory hotspots, growth-ranked files, useful binary metadata and stable side-by-side text diffs.
 - File browsing now offers folder navigation keys, a files-only size list, and a wider names view.
 - Speed up image analysis and archive inspection, especially for larger images and slower filesystems.
 - Remove unused review tooling and correct contributor release guidance.

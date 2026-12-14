@@ -110,8 +110,9 @@ are grouped into the first two path components (for example `/usr/lib`);
 root-level files form their own group. Totals cover changed files only, not
 whole directory sizes. `Esc` clears the directory scope.
 
-Press `1` for layer pairs, `2` for all changed files, or `3` for the overview;
-`Tab` cycles through these views. Press `c` in Overview or Layers for checks.
+Press `1` for layer pairs, `2` for files across all directories, or `3` for the overview.
+`2` keeps your search text. `Tab` cycles through views while preserving directory
+scope. Press `c` in Overview or Layers for checks.
 Files initially rank by absolute byte change.
 `/` searches paths, `s` cycles path/growth/shrink/impact ranking, `m` shows metadata, and `Enter`
 opens file details without reading its contents. Press `d` or `v` in the file
@@ -131,7 +132,8 @@ layer. The origin layer is provenance, not proof of the cause of growth.
 Text inspection accepts regular UTF-8 files up to 5 MiB per side, with at most
 1,500 lines and 4,096 bytes per line. Replaced lines align side by side; narrow
 terminals use a compact view. CRLF and CR line endings are normalized to LF
-for the preview; the 5 MiB limit applies to the original bytes. Layers are
+for the preview. The 5 MiB limit applies to the original bytes. A tab appears
+as `⟨\t⟩` so you can distinguish it from literal `\t` in source text. Layers are
 streamed during extraction. The first Docker text preview for each side
 exports that image to a temporary file. Later previews reuse the export until
 the session ends. Large images need enough temporary disk space for both exports.
