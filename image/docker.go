@@ -748,11 +748,17 @@ func readImageArchiveMetadata(spool *os.File) (*imageArchiveMetadata, error) {
 }
 
 func readImageArchiveMetadataContext(ctx context.Context, spool *os.File, offsets map[string]int64) (*imageArchiveMetadata, error) {
-	manifestData, rootJSON, headers, err := scanArchiveMetadata(ctx, spool, offsets)
+	duplicates := make(map[string]bool)
+	manifestData, rootJSON, headers, err := scanArchiveMetadata(ctx, spool, offsets, duplicates)
 	if err != nil {
 		return nil, err
 	}
 	metadata := &imageArchiveMetadata{rootJSON: rootJSON, headers: headers}
+	// Analysis and previews must never choose different physical copies.
+	// Multiple manifest references to one physical layer are valid.
+	if duplicates["manifest.json"] || (manifestData == nil && duplicates["index.json"]) {
+		return nil, fmt.Errorf("duplicate image manifest or index")
+	}
 	if manifestData != nil {
 		var manifests []dockerManifest
 		if err := json.Unmarshal(manifestData, &manifests); err != nil {
@@ -762,17 +768,24 @@ func readImageArchiveMetadataContext(ctx context.Context, spool *os.File, offset
 			return nil, fmt.Errorf("invalid image archive: empty manifest")
 		}
 		metadata.manifest, metadata.manifestCount = manifests[0], len(manifests)
-		return metadata, nil
+	} else {
+		manifest, count, err := ociIndexToDockerManifest(rootJSON, spool, duplicates)
+		if err != nil {
+			return nil, fmt.Errorf("invalid image archive: OCI index fallback failed: %w", err)
+		}
+		if manifest == nil {
+			return nil, fmt.Errorf("invalid image archive: manifest.json not found")
+		}
+		metadata.manifest, metadata.manifestCount = *manifest, count
 	}
-
-	manifest, count, err := ociIndexToDockerManifest(rootJSON, spool)
-	if err != nil {
-		return nil, fmt.Errorf("invalid image archive: OCI index fallback failed: %w", err)
+	if duplicates[metadata.manifest.Config] {
+		return nil, fmt.Errorf("duplicate config blob %q", metadata.manifest.Config)
 	}
-	if manifest == nil {
-		return nil, fmt.Errorf("invalid image archive: manifest.json not found")
+	for _, name := range metadata.manifest.Layers {
+		if duplicates[name] {
+			return nil, fmt.Errorf("duplicate layer blob %q", name)
+		}
 	}
-	metadata.manifest, metadata.manifestCount = *manifest, count
 	return metadata, nil
 }
 
@@ -916,7 +929,7 @@ func parseLayersFromManifest(ctx context.Context, spool *os.File, manifest docke
 //
 // The count records the index's manifest entries for the first-image warning.
 // Returns a nil manifest when index.json is absent.
-func ociIndexToDockerManifest(rootJSON map[string][]byte, spool *os.File) (*dockerManifest, int, error) {
+func ociIndexToDockerManifest(rootJSON map[string][]byte, spool *os.File, duplicates map[string]bool) (*dockerManifest, int, error) {
 	indexData, ok := rootJSON["index.json"]
 	if !ok {
 		return nil, 0, nil
@@ -936,6 +949,9 @@ func ociIndexToDockerManifest(rootJSON map[string][]byte, spool *os.File) (*dock
 		return nil, 0, fmt.Errorf("index.json: invalid manifest digest %q", manifestDesc.Digest)
 	}
 
+	if duplicates[manifestPath] {
+		return nil, 0, fmt.Errorf("duplicate OCI manifest blob %q", manifestPath)
+	}
 	manifestBlob, err := readEntryFromSpool(spool, manifestPath)
 	if err != nil {
 		return nil, 0, fmt.Errorf("OCI manifest blob %s: %w", manifestPath, err)
@@ -968,10 +984,10 @@ func ociIndexToDockerManifest(rootJSON map[string][]byte, spool *os.File) (*dock
 // declared sizes for every entry. Layer / blob bodies are streamed past
 // without buffering.
 func scanResolveMetadata(spool *os.File) ([]byte, map[string][]byte, map[string]int64, error) {
-	return scanArchiveMetadata(context.Background(), spool, nil)
+	return scanArchiveMetadata(context.Background(), spool, nil, nil)
 }
 
-func scanArchiveMetadata(ctx context.Context, spool *os.File, offsets map[string]int64) ([]byte, map[string][]byte, map[string]int64, error) {
+func scanArchiveMetadata(ctx context.Context, spool *os.File, offsets map[string]int64, duplicates map[string]bool) ([]byte, map[string][]byte, map[string]int64, error) {
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
 		return nil, nil, nil, fmt.Errorf("seek spool: %w", err)
 	}
@@ -995,6 +1011,9 @@ func scanArchiveMetadata(ctx context.Context, spool *os.File, offsets map[string
 			return nil, nil, nil, fmt.Errorf("invalid image archive: too many entries (limit %d)", MaxArchiveEntries)
 		}
 		_, duplicate := headers[hdr.Name]
+		if duplicate && duplicates != nil {
+			duplicates[hdr.Name] = true
+		}
 		headers[hdr.Name] = hdr.Size
 		if offsets != nil {
 			// Sparse entries have a different physical and logical layout.

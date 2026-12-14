@@ -65,6 +65,55 @@ func buildSimpleLayerTar(t *testing.T, files map[string][]byte) []byte {
 	return buf.Bytes()
 }
 
+func TestArchiveDuplicatePhysicalEntries(t *testing.T) {
+	ctx := t.Context()
+	layer := func(value string) []byte {
+		return buildSimpleLayerTar(t, map[string][]byte{"demo": []byte(value)})
+	}
+	files := map[string][]byte{
+		"manifest.json": []byte(`[{"Config":"config.json","Layers":["layer.tar","layer.tar"]}]`),
+		"config.json":   buildConfig(t, []string{"first", "second"}),
+		"layer.tar":     layer("NEW"),
+		"unused":        nil,
+	}
+	for _, tc := range []struct {
+		name  string
+		entry string
+		data  []byte
+	}{
+		{"same size", "layer.tar", layer("OLD")},
+		{"different size", "layer.tar", layer("longer")},
+		{"config", "config.json", files["config.json"]},
+		{"manifest", "manifest.json", files["manifest.json"]},
+		{"unreferenced", "unused", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeArchive(t, files)
+			r := NewArchiveResolver(path)
+			opts := AnalyzeOptions{CacheRoot: t.TempDir()}
+			_, err := AnalyzeWithOptions(ctx, r, path, opts)
+			require.NoError(t, err)
+			// Prepend a second physical header, keeping the original manifest.
+			prefix := buildTar(t, map[string][]byte{tc.entry: tc.data}).Bytes()
+			data := append(prefix[:len(prefix)-1024], buildTar(t, files).Bytes()...)
+			require.NoError(t, os.WriteFile(path, data, 0600))
+			_, warm := AnalyzeWithOptions(ctx, r, path, opts)
+			_, cold := r.Resolve(ctx, path)
+			got, preview := r.NewExtractor().(BoundedLayerExtractor).ExtractBoundedFromLayer(ctx, path, "/demo", 1, 32)
+			if tc.entry == "unused" {
+				require.NoError(t, warm)
+				require.NoError(t, cold)
+				require.NoError(t, preview)
+				require.Equal(t, "NEW", string(got))
+				return
+			}
+			for _, err := range []error{warm, cold, preview} {
+				assert.ErrorContains(t, err, "duplicate")
+			}
+		})
+	}
+}
+
 func TestArchiveResolver_ResolveLegacyDockerSave(t *testing.T) {
 	manifest := []dockerManifest{{
 		Config: "sha256deadbeef.json",
