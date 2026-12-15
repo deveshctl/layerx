@@ -168,7 +168,7 @@ sudo rpm -i layerx_linux_arm64.rpm
 Download Linux, macOS, and Windows binaries (amd64 and arm64) from [Releases](https://github.com/deveshctl/layerx/releases). To pin a package, use `releases/download/<tag>/<filename>` instead of `releases/latest/download/<filename>`.
 
 ```bash
-VERSION=v1.6.4
+VERSION=v1.7.0
 curl -fLO "https://github.com/deveshctl/layerx/releases/download/${VERSION}/layerx_linux_amd64.deb"
 ```
 
@@ -178,7 +178,7 @@ Every tagged release also publishes a multi-arch image (linux/amd64 + linux/arm6
 
 ```
 ghcr.io/deveshctl/layerx:latest
-ghcr.io/deveshctl/layerx:v1.6.4     # pin a specific version
+ghcr.io/deveshctl/layerx:v1.7.0     # pin a specific version
 ```
 
 LayerX is a client to a running container engine, so the image needs the host engine's socket bind-mounted in. It cannot inspect live images without one — but archive mode (bind-mount a `docker save` / OCI tar) works without any socket at all.
@@ -587,7 +587,7 @@ layerx cache prune --all             # empty
 Every release ships a cosign-signed `checksums.txt`, an SPDX SBOM per archive, and a SLSA Build Level 3 provenance attestation. Verifying both proves the archive came out of this repository's release workflow on GitHub-hosted runners.
 
 ```bash
-TAG=v1.6.4   # the release you downloaded
+TAG=v1.7.0   # the release you downloaded
 ARCHIVE=layerx_linux_amd64.tar.gz
 BASE="https://github.com/deveshctl/layerx/releases/download/${TAG}"
 

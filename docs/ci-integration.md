@@ -111,7 +111,7 @@ the binary to `PATH` on both cache hits and misses.
 
 ```yaml
       - name: Select LayerX version
-        run: echo "LAYERX_VERSION=v1.6.4" >> "$GITHUB_ENV"
+        run: echo "LAYERX_VERSION=v1.7.0" >> "$GITHUB_ENV"
 
       - name: Cache layerx
         id: cache-layerx
@@ -145,7 +145,7 @@ stages:
 
 variables:
   IMAGE: "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
-  LAYERX_VERSION: "v1.6.4"
+  LAYERX_VERSION: "v1.7.0"
 
 build:
   stage: build
