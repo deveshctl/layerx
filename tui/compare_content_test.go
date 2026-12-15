@@ -48,6 +48,16 @@ func (r *compareContentResolver) ImageID(context.Context, string) (string, error
 }
 func (r *compareContentResolver) NewExtractor() image.Extractor { return r.extractor }
 
+func TestCompareHeaderAndByteLabels(t *testing.T) {
+	assert.Equal(t, `"repo:tag"`, compareImageRef("repo:tag", 10))
+	assert.Equal(t, `"…:tag"`, compareImageRef("registry/repo:tag", 7))
+	assert.Equal(t, "…", compareImageRef("repo", 2))
+	assert.Empty(t, compareImageRef("repo", 0))
+	assert.Equal(t, "0 B", signedBytes(0))
+	assert.Equal(t, "+1 B", signedBytes(1))
+	assert.Equal(t, "-1 B", signedBytes(-1))
+}
+
 func TestComparePreviewStartsAtLastWrite(t *testing.T) {
 	inputs, results := inspectionInputs([2][]byte{[]byte("new"), nil})
 	layers := make([]image.Layer, 4)
@@ -62,6 +72,10 @@ func TestComparePreviewStartsAtLastWrite(t *testing.T) {
 	node := comparePathNode(results[0].Analysis, "/file")
 	require.NotNil(t, node)
 	require.Zero(t, node.IntroducedInLayer)
+	meta := compareInspectionMeta(node, results[0].Analysis, "Before")
+	assert.Contains(t, meta, "Introduced in layer #1")
+	assert.Contains(t, meta, "Last written in layer #3")
+	assert.NotContains(t, compareInspectionMeta(node, &image.Analysis{Layers: layers[:1]}, "Before"), "Last written")
 	_, err := loadCompareContent(t.Context(), image.FileDiff{Path: "/file", DiffType: image.Removed}, node, nil, inputs, results)
 	require.Empty(t, err)
 	assert.Equal(t, 2, inputs[0].Resolver.(*compareContentResolver).extractor.cursor)

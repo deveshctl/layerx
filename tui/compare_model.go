@@ -538,7 +538,10 @@ func compareImageRef(ref string, width int) string {
 	quoted := strconv.Quote(ref)
 	cells := ansi.StringWidth(quoted)
 	if cells > width {
-		return "…" + ansi.Cut(quoted, cells-max(0, width-1), cells)
+		if width < 3 {
+			return "…"
+		}
+		return `"…` + ansi.Cut(quoted, cells-width+2, cells)
 	}
 	return quoted
 }
@@ -722,7 +725,10 @@ func compareMatch(match string) string {
 }
 
 func signedBytes(n int64) string {
-	if n >= 0 {
+	if n == 0 {
+		return sizebudget.Format(0)
+	}
+	if n > 0 {
 		return "+" + sizebudget.Format(n)
 	}
 	return "-" + sizebudget.Format(-n)

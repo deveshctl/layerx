@@ -729,7 +729,13 @@ func compareInspectionMeta(n *image.FileNode, a *image.Analysis, label string) s
 		text += " · target " + strconv.Quote(n.Linkname)
 	}
 	if a != nil && n.IntroducedInLayer >= 0 && n.IntroducedInLayer < len(a.Layers) {
-		text += fmt.Sprintf("\n  Origin layer #%d: %s", n.IntroducedInLayer+1, strconv.Quote(a.Layers[n.IntroducedInLayer].Command))
+		text += fmt.Sprintf("\n  Introduced in layer #%d: %s", n.IntroducedInLayer+1, strconv.Quote(a.Layers[n.IntroducedInLayer].Command))
+		for i := len(a.Layers) - 1; i > n.IntroducedInLayer && a.Layers[i].Tree != nil; i-- {
+			if compareTreeFile(a.Layers[i].Tree, n.Path) != nil {
+				text += fmt.Sprintf("\n  Last written in layer #%d: %s", i+1, strconv.Quote(a.Layers[i].Command))
+				break
+			}
+		}
 	}
 	return text
 }

@@ -217,7 +217,7 @@ func TestCompareExactPathFindsSameSizeEditAndKeepsFilter(t *testing.T) {
 	assert.Contains(t, out, "abc")
 	assert.Contains(t, out, "xyz")
 	assert.Nil(t, press(tea.KeyPressMsg{Code: '4'}))
-	assert.Contains(t, ansi.Strip(m.View().Content), "Origin layer #1")
+	assert.Contains(t, ansi.Strip(m.View().Content), "Introduced in layer #1")
 	press(tea.WindowSizeMsg{Width: 50, Height: 16})
 	assert.Contains(t, ansi.Strip(m.View().Content), "l origin")
 	press(tea.KeyPressMsg{Code: 'l'})

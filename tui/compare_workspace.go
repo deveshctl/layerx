@@ -326,7 +326,7 @@ func (m compareModel) workspaceFiles(page int) []string {
 					index, command = layer.BeforeIndex, layer.BeforeCommand
 				}
 				if index == node.IntroducedInLayer {
-					right = append(right, m.workspaceTitle(fmt.Sprintf("Origin · layer %d", index+1)))
+					right = append(right, m.workspaceTitle(fmt.Sprintf("Introduced in layer #%d", index+1)))
 					right = append(right, workspaceCommand(command, rightWidth, 4)...)
 					right = append(right, "")
 					break
