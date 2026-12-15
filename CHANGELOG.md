@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.7.0] - 2026-12-15
+
 ### Added
 - Use `compare -i` to investigate image growth, browse layers and changed files, compare text, and review size budgets.
 - PR checklist and bug report and feature request forms, with guidance for private security reports.
@@ -17,8 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Export the selected Docker platform consistently, even when a tag changes during analysis.
 - Reject missing, ambiguous, or mismatched image layers and prevent stale archive results from affecting later comparisons.
 - Report invalid cache directories promptly and retry temporary file replacement failures during cache and JSON writes.
-- Updated to Go 1.27.5 for standard library security fixes.
-- Go patch releases get their own update PRs so security fixes can land between monthly dependency updates.
 - Restore the terminal on hangup and reduce memory use when extracting files.
 - Reject empty YAML size limits instead of silently skipping their checks.
 - Platform-pinned checks can reuse matching locally built images without trying to pull their tags from a registry.
@@ -26,17 +26,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Analyze the image produced by the current build and skip inspection for check-only builds.
 - Report inspector failures with a nonzero exit, explain when a terminal or archive is missing, and label binary file sizes correctly.
 - Find files in the final image with `F` and see more file content in short terminals.
+- Correct file history after deletion and recreation, waste reporting, and scrolling after waste jumps.
 
 ### Changed
 - Updated installation and CI caching examples and added a quick guide to interactive comparison.
 - File browsing now offers folder navigation keys, a files-only size list, and a wider names view.
 - Speed up image analysis and archive inspection, especially for larger images and slower filesystems.
-- Remove unused review tooling and correct contributor release guidance.
+- Updated contributor guidance for preparing releases.
 - Size checks show budget usage and remaining space, Markdown reports include summary tables, and the viewer highlights images over budget.
 - Clearer image comparisons with size and efficiency summaries, reliable shared-layer matching, ranked changes, and terminal-aware layouts.
-- Upgrade Go to 1.27.3 and keep CI, security scans, and release builds aligned with the module's Go version.
 - Clarify configuration defaults, rule overrides, path-rule behavior, and which commands use `.layerx.yaml`; improve starter guidance and configuration error messages.
-- Remove unused archive code, strengthen parser testing, and fix recreated-file history, waste reporting, and scrolling after waste jumps.
+
+### Security
+- Updated to Go 1.27.5 for standard library security fixes. CI, security scans and release builds follow the Go version in `go.mod`.
+- Go patch releases get their own update PRs so security fixes can land between monthly dependency updates.
 
 ## [v1.6.4] - 2026-10-19
 
