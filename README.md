@@ -468,13 +468,19 @@ layerx compare ./build/prev.tar myapp:next
 
 # Show every diff entry instead of the top-N summary
 layerx compare --mode full myapp:old myapp:new
+
+# Browse paired layers, file changes, and bounded text differences
+layerx compare -i ./build/prev.tar ./build/current.tar
 ```
 
 - Reports size, efficiency, layer, file, and waste deltas in a deterministic text report with aligned columns.
 - Default compact mode shows the largest deltas per section with `... and N more` counters; `--mode full` prints everything; `--mode summary` keeps the header, any warnings and the verdict.
-- Last line is always machine-parseable: `verdict: ok`, `verdict: regression reason=efficiency,waste`, `verdict: noop digest=<sha256>`, or `verdict: noop reason=path-equal`.
+- Text reports end with a machine-parseable line: `verdict: ok`, `verdict: regression reason=efficiency,waste`, `verdict: noop digest=<sha256>`, or `verdict: noop reason=path-equal`. Interactive mode (`-i`) emits no final report or verdict line.
 - Exit codes: `0` no regression, `1` regression detected, `2` operational error.
 - Live progress on stderr while resolving remote images. Pipe `2>/dev/null` to silence; stdout stays grep-clean for CI gating.
+- Interactive mode requires terminal input and output. Start in Overview and press `Enter` on a directory to investigate its changed files. Use `1` for Layers, `2` for Files across all directories, `3` for Overview, or `Tab` to cycle without losing your place.
+- Files initially rank by absolute byte change. Use `/` to search, `Esc` to clear the filter and directory scope, `s` to change ranking, and `m` to toggle metadata. Press `Enter` for details, `d` for a text diff, or `p` to inspect an exact path, including same-size edits.
+- Press `?` for help. From a main view, `q` exits with the comparison status. During loading, `q` or `Ctrl+C` cancels the comparison.
 
 ---
 
@@ -548,7 +554,9 @@ Full reference, syntax highlighting details, and terminal background notes: [doc
 | `LAYERX_CACHE_TTL_DAYS`  | Evict cache entries older than this many days. Default `30`. `0` disables. |
 | `LAYERX_CACHE_MAX_BYTES` | Evict oldest entries until total cache size is at or below this. Default `1073741824` (1 GiB). `0` disables. |
 
-Repeat runs against an unchanged image digest reuse the cache and skip the tar export and parse. `--no-cache` bypasses the cache for a single run. The cache self-prunes by age and total size at the end of every successful write.
+Cached engine images skip export and parsing. For local archives, LayerX reads the archive to fingerprint its contents before reusing cached layers. Moving an unchanged archive preserves its cache entry. Repacking it can require a fresh analysis. The reported image digest stays the same when the configuration is unchanged.
+
+`--no-cache` skips cache reads and refreshes the entry after successful analysis. The cache self-prunes by age and total size after each successful write.
 
 Inspect and evict cache entries explicitly:
 

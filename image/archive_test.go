@@ -6,12 +6,15 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,6 +65,94 @@ func buildSimpleLayerTar(t *testing.T, files map[string][]byte) []byte {
 	}
 	require.NoError(t, tw.Close())
 	return buf.Bytes()
+}
+
+func TestArchiveCacheContentIdentity(t *testing.T) {
+	ctx := t.Context()
+	valid := buildSimpleLayerTar(t, map[string][]byte{"file": []byte("old")})
+	changed := buildSimpleLayerTar(t, map[string][]byte{"file": []byte("new")})
+	config := fmt.Appendf(nil, `{"rootfs":{"diff_ids":["sha256:%x"]}}`, sha256.Sum256(valid))
+	analyze := func(cfg, layer []byte, opts AnalyzeOptions) (*Analysis, error) {
+		path := writeArchive(t, map[string][]byte{
+			"manifest.json": []byte(`[{"Config":"config.json","Layers":["layer.tar"]}]`),
+			"config.json":   cfg, "layer.tar": layer,
+		})
+		return AnalyzeWithOptions(ctx, NewArchiveResolver(path), path, opts)
+	}
+	opts := AnalyzeOptions{CacheRoot: t.TempDir()}
+	original, err := analyze(config, valid, opts)
+	require.NoError(t, err)
+	for _, cold := range []bool{false, true} {
+		opts.NoCache = cold
+		_, err = analyze(config, changed, opts)
+		assert.ErrorContains(t, err, "diff_id")
+	}
+	opts.NoCache = false
+	again, err := analyze(config, valid, opts)
+	require.NoError(t, err)
+	assert.Equal(t, original.Layers[0].DiffID, again.Layers[0].DiffID)
+	_, err = analyze([]byte(`{"rootfs":{"diff_ids":[]}}`), valid, opts)
+	assert.ErrorContains(t, err, "diff_id")
+	// Legacy config with no declared DiffIDs still needs separate cache entries.
+	a, err := analyze([]byte("{}"), valid, opts)
+	require.NoError(t, err)
+	b, err := analyze([]byte("{}"), changed, opts)
+	require.NoError(t, err)
+	assert.Equal(t, a.Digest, b.Digest)
+	assert.NotEqual(t, a.Layers[0].DiffID, b.Layers[0].DiffID)
+	other := fmt.Appendf(nil, `{"rootfs":{"diff_ids":["sha512:%x"]}}`, sha512.Sum512(valid))
+	verified, err := analyze(other, gzipBytes(t, valid), opts)
+	require.NoError(t, err)
+	assert.Equal(t, original.Layers[0].DiffID, verified.Layers[0].DiffID)
+}
+
+func TestArchiveDuplicatePhysicalEntries(t *testing.T) {
+	ctx := t.Context()
+	layer := func(value string) []byte {
+		return buildSimpleLayerTar(t, map[string][]byte{"demo": []byte(value)})
+	}
+	files := map[string][]byte{
+		"manifest.json": []byte(`[{"Config":"config.json","Layers":["layer.tar","layer.tar"]}]`),
+		"config.json":   buildConfig(t, []string{"first", "second"}),
+		"layer.tar":     layer("NEW"),
+		"unused":        nil,
+	}
+	for _, tc := range []struct {
+		name  string
+		entry string
+		data  []byte
+	}{
+		{"same size", "layer.tar", layer("OLD")},
+		{"different size", "layer.tar", layer("longer")},
+		{"config", "config.json", files["config.json"]},
+		{"manifest", "manifest.json", files["manifest.json"]},
+		{"unreferenced", "unused", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeArchive(t, files)
+			r := NewArchiveResolver(path)
+			opts := AnalyzeOptions{CacheRoot: t.TempDir()}
+			_, err := AnalyzeWithOptions(ctx, r, path, opts)
+			require.NoError(t, err)
+			// Prepend a second physical header, keeping the original manifest.
+			prefix := buildTar(t, map[string][]byte{tc.entry: tc.data}).Bytes()
+			data := append(prefix[:len(prefix)-1024], buildTar(t, files).Bytes()...)
+			require.NoError(t, os.WriteFile(path, data, 0600))
+			_, warm := AnalyzeWithOptions(ctx, r, path, opts)
+			_, cold := r.Resolve(ctx, path)
+			got, preview := r.NewExtractor().(BoundedLayerExtractor).ExtractBoundedFromLayer(ctx, path, "/demo", 1, 32)
+			if tc.entry == "unused" {
+				require.NoError(t, warm)
+				require.NoError(t, cold)
+				require.NoError(t, preview)
+				require.Equal(t, "NEW", string(got))
+				return
+			}
+			for _, err := range []error{warm, cold, preview} {
+				assert.ErrorContains(t, err, "duplicate")
+			}
+		})
+	}
 }
 
 func TestArchiveResolver_ResolveLegacyDockerSave(t *testing.T) {
@@ -163,21 +254,25 @@ func TestArchiveResolver_ImageID_LegacyFormat(t *testing.T) {
 }
 
 func TestArchiveResolver_ImageID_OCIFormat(t *testing.T) {
+	config := buildConfig(t, nil)
+	sum := sha256.Sum256(config)
+	digest := hex.EncodeToString(sum[:])
 	manifest := []dockerManifest{{
-		Config: "blobs/sha256/cafebabecafebabe1111222233334444",
+		Config: "blobs/sha256/" + digest,
 		Layers: []string{},
 	}}
 	manifestData, err := json.Marshal(manifest)
 	require.NoError(t, err)
 
 	path := writeArchive(t, map[string][]byte{
-		"manifest.json": manifestData,
+		"manifest.json":          manifestData,
+		"blobs/sha256/" + digest: config,
 	})
 
 	r := NewArchiveResolver(path)
 	id, err := r.ImageID(context.Background(), path)
 	require.NoError(t, err)
-	assert.Equal(t, "sha256:cafebabecafebabe1111222233334444", id)
+	assert.Equal(t, "sha256:"+digest, id)
 }
 
 func TestArchiveResolver_ImageIDStableAcrossPaths(t *testing.T) {
@@ -200,6 +295,124 @@ func TestArchiveResolver_ImageIDStableAcrossPaths(t *testing.T) {
 	idB, err := NewArchiveResolver(pathB).ImageID(context.Background(), pathB)
 	require.NoError(t, err)
 	assert.Equal(t, idA, idB)
+}
+
+func TestAnalyzeRejectsIncompleteArchiveWithWarmCache(t *testing.T) {
+	manifest, err := json.Marshal([]dockerManifest{{Config: "config.json", Layers: []string{"layer.tar"}}})
+	require.NoError(t, err)
+	config := buildConfig(t, []string{"COPY file"})
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{"manifest.json", manifest},
+		{"config.json", config},
+	} {
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: entry.name, Size: int64(len(entry.data)), Mode: 0600}))
+		_, err := tw.Write(entry.data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tw.Flush())
+	cutoff := buf.Len()
+	layer := buildSimpleLayerTar(t, map[string][]byte{"file": []byte("content")})
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "layer.tar", Size: int64(len(layer)), Mode: 0600}))
+	_, err = tw.Write(layer)
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	path := filepath.Join(t.TempDir(), "image.tar")
+	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0600))
+	cache := t.TempDir()
+	_, err = AnalyzeWithOptions(t.Context(), NewArchiveResolver(path), path, AnalyzeOptions{CacheRoot: cache})
+	require.NoError(t, err)
+	for _, end := range []int{cutoff, cutoff + 512 + 1} {
+		require.NoError(t, os.WriteFile(path, buf.Bytes()[:end], 0600))
+		_, err := AnalyzeWithOptions(t.Context(), NewArchiveResolver(path), path, AnalyzeOptions{CacheRoot: cache})
+		var invalid *ErrInvalidArchive
+		require.ErrorAs(t, err, &invalid)
+	}
+}
+
+func TestAnalyzeRejectsMissingArchiveConfigWithWarmCache(t *testing.T) {
+	config := buildConfig(t, []string{"COPY file"})
+	sum := sha256.Sum256(config)
+	configPath := "blobs/sha256/" + hex.EncodeToString(sum[:])
+	manifest, err := json.Marshal([]dockerManifest{{Config: configPath, Layers: []string{"layer.tar"}}})
+	require.NoError(t, err)
+	files := map[string][]byte{
+		"manifest.json": manifest,
+		"layer.tar":     buildSimpleLayerTar(t, map[string][]byte{"file": []byte("content")}),
+		configPath:      config,
+	}
+	valid := writeArchive(t, files)
+	opts := AnalyzeOptions{CacheRoot: t.TempDir()}
+	_, err = AnalyzeWithOptions(t.Context(), NewArchiveResolver(valid), valid, opts)
+	require.NoError(t, err)
+	key, err := NewArchiveResolver(valid).cacheKey(t.Context())
+	require.NoError(t, err)
+	_, hit, err := loadCache(opts.CacheRoot, key)
+	require.NoError(t, err)
+	require.True(t, hit)
+
+	delete(files, configPath)
+	missing := writeArchive(t, files)
+	_, err = AnalyzeWithOptions(t.Context(), NewArchiveResolver(missing), missing, opts)
+	var invalid *ErrInvalidArchive
+	require.ErrorAs(t, err, &invalid)
+}
+
+func TestArchiveComparisonPreviewRejectsChangedArchive(t *testing.T) {
+	manifest, err := json.Marshal([]dockerManifest{{Config: "config.json", Layers: []string{"layer.tar"}}})
+	require.NoError(t, err)
+	config := buildConfig(t, []string{"COPY file"})
+	archive := func(content string) string {
+		return writeArchive(t, map[string][]byte{
+			"manifest.json": manifest,
+			"config.json":   config,
+			"layer.tar":     buildSimpleLayerTar(t, map[string][]byte{"file": []byte(content)}),
+		})
+	}
+	for _, change := range []string{"replacement", "in-place write"} {
+		t.Run(change, func(t *testing.T) {
+			original := archive("original")
+			replacement := archive("modified")
+			stamp := time.Unix(1700000000, 0)
+			require.NoError(t, os.Chtimes(original, stamp, stamp))
+			require.NoError(t, os.Chtimes(replacement, stamp, stamp))
+			resolver := NewArchiveResolver(original)
+			pair, err := AnalyzePair(t.Context(), [2]CompareInput{
+				{Ref: original, Resolver: resolver},
+				{Ref: original, Resolver: NewArchiveResolver(original)},
+			}, CompareRunOptions{CacheRoot: t.TempDir()})
+			require.NoError(t, err)
+			preview := pair[0].PreviewResolver
+			require.NotNil(t, preview)
+			extractor := preview.(ExtractorSource).NewExtractor().(BoundedLayerExtractor)
+			read := func() ([]byte, error) {
+				return extractor.ExtractBoundedFromLayer(t.Context(), pair[0].Digest, "/file", 0, 64)
+			}
+			data, err := read()
+			require.NoError(t, err)
+			require.Equal(t, "original", string(data))
+			if change == "replacement" {
+				require.NoError(t, os.Rename(original, original+".old"))
+				require.NoError(t, os.Rename(replacement, original))
+			} else {
+				modified, err := os.ReadFile(replacement)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(original, modified, 0600))
+			}
+			digest, err := resolver.ImageID(t.Context(), original)
+			require.NoError(t, err)
+			require.Equal(t, pair[0].Digest, digest)
+			_, err = preview.ImageID(t.Context(), original)
+			require.ErrorContains(t, err, "changed during comparison")
+			data, err = read()
+			require.ErrorContains(t, err, "changed during comparison")
+			require.Nil(t, data)
+		})
+	}
 }
 
 func TestArchiveResolver_ImageIDIsContentAddressed(t *testing.T) {

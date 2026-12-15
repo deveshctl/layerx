@@ -8,12 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Use `compare -i` to investigate image growth, browse layers and changed files, compare text, and review size budgets.
 - PR checklist and bug report and feature request forms, with guidance for private security reports.
 - Optional image-size and growth budgets in `.layerx.yaml`, with CI baseline checks and JSON/Markdown check reports.
 
 ### Fixed
-- Updated to Go 1.27.4 for standard library security fixes.
+- Report changes when image layers are reordered, even if the image configuration is unchanged.
+- Export the selected Docker platform consistently, even when a tag changes during analysis.
+- Reject missing, ambiguous, or mismatched image layers and prevent stale archive results from affecting later comparisons.
+- Report invalid cache directories promptly and retry temporary file replacement failures during cache and JSON writes.
+- Updated to Go 1.27.5 for standard library security fixes.
 - Go patch releases get their own update PRs so security fixes can land between monthly dependency updates.
+- Restore the terminal on hangup and reduce memory use when extracting files.
 - Reject empty YAML size limits instead of silently skipping their checks.
 - Platform-pinned checks can reuse matching locally built images without trying to pull their tags from a registry.
 - Reject missing explicit config files and multi-document YAML so image checks cannot silently skip limits.

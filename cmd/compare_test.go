@@ -301,6 +301,24 @@ func TestErrCompareUsage_DetectableThroughWrapping(t *testing.T) {
 	assert.False(t, errors.As(errors.New("unrelated"), &got))
 }
 
+func TestAllLayersSharedRequiresSameOrder(t *testing.T) {
+	analysis := func(sizes ...int64) *image.Analysis {
+		layers := make([]image.Layer, len(sizes))
+		for i, size := range sizes {
+			layers[i] = synthLayer(i, "/app/file", size)
+			layers[i].DiffID = fmt.Sprint(size)
+		}
+		return &image.Analysis{Layers: layers, StackedTrees: image.Stack(layers)}
+	}
+
+	// Legacy configs can have the same digest even when layer order changes.
+	reordered := image.CompareAnalysis(analysis(1, 1000), analysis(1000, 1))
+	require.Equal(t, int64(999), reordered.AfterEfficiency.WastedBytesDelta)
+	assert.False(t, allLayersShared(reordered))
+	assert.False(t, allLayersShared(image.CompareAnalysis(analysis(1, 1, 2), analysis(1, 2, 1))))
+	assert.True(t, allLayersShared(image.CompareAnalysis(analysis(1, 1, 2), analysis(1, 1, 2))))
+}
+
 func TestRenderNoOp_PlainLanguageAndVerdict(t *testing.T) {
 	var buf bytes.Buffer
 	renderNoOp(&buf, "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
