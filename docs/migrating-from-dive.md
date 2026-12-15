@@ -71,12 +71,14 @@ LayerX adds a second question: *"is this build worse than the last one?"*
 layerx compare myapp:1.5.0 myapp:1.5.1
 ```
 
-Every run ends with one line you can grep from any pipeline:
+For an interactive view, run `layerx compare -i myapp:1.5.0 myapp:1.5.1` and [browse changed files](tui.md#compare-two-images).
+
+In a pipeline, omit `-i`. A completed text report ends with a verdict line.
 
 ```
 verdict: ok
-verdict: regression  reason=efficiency,waste
-verdict: noop        digest=sha256:...
+verdict: regression reason=efficiency,waste
+verdict: noop digest=sha256:...
 ```
 
 Useful when absolute thresholds aren't catching the drift — a slowly degrading image that never crosses the line.
@@ -134,7 +136,7 @@ layerx --platform linux/arm64 myapp:1.5.0
 layerx --platform linux/amd64 myapp:1.5.0
 ```
 
-`--platform` works on every subcommand — `layerx`, `layerx ci`, `layerx compare`, and `--json` — and on archives too. If the platform you asked for isn't in the image, LayerX tells you which variants are actually there instead of silently inspecting the wrong one.
+Use `--platform` for inspection, CI, comparison and JSON export. For engines without platform-specific export, [save the target variant as an archive](../README.md#multi-platform-images---platform). LayerX rejects an archive that does not match the requested platform.
 
 ---
 
@@ -195,7 +197,7 @@ scoop install layerx
 curl -LO https://github.com/deveshctl/layerx/releases/latest/download/layerx_linux_amd64.deb
 sudo dpkg -i layerx_linux_amd64.deb
 
-# From source (Go 1.27.3+)
+# From source (Go 1.27.5+)
 go install github.com/deveshctl/layerx@latest
 ```
 

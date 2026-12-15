@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Find files in the final image with `F` and see more file content in short terminals.
 
 ### Changed
+- Updated installation and CI caching examples and added a quick guide to interactive comparison.
 - File browsing now offers folder navigation keys, a files-only size list, and a wider names view.
 - Speed up image analysis and archive inspection, especially for larger images and slower filesystems.
 - Remove unused review tooling and correct contributor release guidance.

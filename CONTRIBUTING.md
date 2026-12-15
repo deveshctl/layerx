@@ -6,7 +6,7 @@ For anything beyond a small fix, **open an issue first** to discuss the approach
 
 ## Prerequisites
 
-- Go 1.27.3+ (`go version`).
+- Go 1.27.5 or newer (`go version`). Check [go.mod](go.mod) for the minimum toolchain version.
 - macOS 13 Ventura or later when developing on macOS.
 - Docker Engine running locally if you want to test against live images. Tests don't require it.
 

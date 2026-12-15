@@ -6,7 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/deveshctl/layerx?sort=semver)](https://github.com/deveshctl/layerx/releases/latest)
 [![Go Reference](https://pkg.go.dev/badge/github.com/deveshctl/layerx.svg)](https://pkg.go.dev/github.com/deveshctl/layerx)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/deveshctl/layerx/badge)](https://scorecard.dev/viewer/?uri=github.com/deveshctl/layerx)
-![Go](https://img.shields.io/badge/Go-1.27.3+-00ADD8?logo=go&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)
 
@@ -83,6 +83,7 @@ Full install matrix (Debian/Ubuntu, RHEL/Fedora, direct download, `go install`, 
 
 ### Interactive image inspection
 
+- **[Compare two images](#compare-two-images)** with `layerx compare -i OLD NEW`. Trace growth from a directory to individual files and compare text side by side.
 - Vim-style navigation (`j/k`, `g/G`, `h/l`), tab-switch between panes, `?` for help.
 - Per-layer file tree with diff colouring (green = added, yellow = modified, red = removed).
 - **In-place file viewer** (`Enter`) — read file contents inside the TUI, with line numbers, scrolling, and search.
@@ -164,7 +165,12 @@ sudo rpm -i layerx_linux_arm64.rpm
 
 ### Direct download
 
-Prebuilt binaries for Linux, macOS, and Windows (amd64 + arm64) on the [Releases page](https://github.com/deveshctl/layerx/releases). Replace `latest` with a specific tag (e.g. `v1.6.4`) in any URL above.
+Download Linux, macOS, and Windows binaries (amd64 and arm64) from [Releases](https://github.com/deveshctl/layerx/releases). To pin a package, use `releases/download/<tag>/<filename>` instead of `releases/latest/download/<filename>`.
+
+```bash
+VERSION=v1.6.4
+curl -fLO "https://github.com/deveshctl/layerx/releases/download/${VERSION}/layerx_linux_amd64.deb"
+```
 
 ### Container image (Docker, Podman, any OCI runtime)
 
@@ -222,7 +228,7 @@ Trade-offs vs. the native binary: the image is a distroless base plus the layerx
 
 ### Build from source
 
-Requires Go 1.27.3+:
+Building the current source requires Go 1.27.5 or newer. To install the latest release, run
 
 ```bash
 go install github.com/deveshctl/layerx@latest
@@ -238,6 +244,9 @@ layerx nginx:latest
 
 # Interactive TUI — local archive, no daemon required
 layerx ./build/app.tar
+
+# Investigate changes between two builds
+layerx compare -i myapp:previous myapp:latest
 
 # Force a fresh analysis (bypass the cache)
 layerx --no-cache nginx:latest
@@ -263,7 +272,7 @@ source <(layerx completion bash)
 | `g` / `G`   | Jump to top / bottom                                         |
 | `Ctrl-d` / `Ctrl-u` | Half page down / up (file tree and layers)           |
 | `Ctrl-f` / `Ctrl-b` | Page down / up — also `PgDn` / `PgUp`                |
-| `h` / `l`   | Scroll left / right (file viewer, long lines)                |
+| `h` / `l`   | Navigate folders in the tree or scroll horizontally in the viewer |
 | `Enter`     | Confirm a filter; open a file; expand or collapse a folder                |
 | `Esc`       | Close help, clear search/filter, or close the viewer. Quits only on loading and error screens. |
 | `/`         | Filter the selected layer or search within an open file      |
@@ -273,7 +282,8 @@ source <(layerx completion bash)
 | `Y`         | Copy file content to clipboard (viewer only)                 |
 | `c`         | Copy Dockerfile command to clipboard (layers panel)          |
 | `d`         | Toggle diff-only mode (hide unchanged files)                 |
-| `s`         | Cycle sort: default → largest → smallest                     |
+| `s`         | Cycle from the tree to files only, largest first, then smallest first |
+| `m`         | Toggle file metadata columns to make room for long names |
 | `S`         | Cycle layer size column: change → stored → stored+change     |
 | `w`         | Toggle wasted-files overlay (Enter jumps to introducing layer) |
 | `x`         | Extract focused file to disk                                 |
@@ -387,7 +397,7 @@ layerx --platform linux/arm64 myapp:1.5.0
 
 Accepted shapes (same as `docker --platform`): `OS/ARCH`, `OS/ARCH/VARIANT`, or the bare arch shortcut (`amd64` is treated as `linux/amd64`). When the requested platform is not in the image's manifest list, LayerX prints the variants the image actually carries — no silent mismatch.
 
-`--platform` works in archive mode too: LayerX sanity-checks the archive against the requested variant and refuses to inspect a mismatched tarball.
+Exporting a specific platform through the Docker-compatible API requires API 1.48 or newer. On older engines, save the required variant as an archive and pass the file to LayerX. With `--platform`, LayerX checks the archive and rejects a mismatched variant.
 
 ---
 
@@ -475,12 +485,12 @@ layerx compare -i ./build/prev.tar ./build/current.tar
 
 - Reports size, efficiency, layer, file, and waste deltas in a deterministic text report with aligned columns.
 - Default compact mode shows the largest deltas per section with `... and N more` counters; `--mode full` prints everything; `--mode summary` keeps the header, any warnings and the verdict.
-- Text reports end with a machine-parseable line: `verdict: ok`, `verdict: regression reason=efficiency,waste`, `verdict: noop digest=<sha256>`, or `verdict: noop reason=path-equal`. Interactive mode (`-i`) emits no final report or verdict line.
+- Text reports end with `verdict: ok`, `verdict: noop` with a digest or `reason=path-equal`, or a regression with comma-separated reasons such as `verdict: regression reason=efficiency,waste,image-growth`. Budget failures use `image-size` and `image-growth`. Interactive mode (`-i`) emits no final report or verdict line.
 - Exit codes: `0` no regression, `1` regression detected, `2` operational error.
 - Live progress on stderr while resolving remote images. Pipe `2>/dev/null` to silence; stdout stays grep-clean for CI gating.
 - Interactive mode requires terminal input and output. Start in Overview and press `Enter` on a directory to investigate its changed files. Use `1` for Layers, `2` for Files across all directories, `3` for Overview, or `Tab` to cycle without losing your place.
 - Files initially rank by absolute byte change. Use `/` to search, `Esc` to clear the filter and directory scope, `s` to change ranking, and `m` to toggle metadata. Press `Enter` for details, `d` for a text diff, or `p` to inspect an exact path, including same-size edits.
-- Press `?` for help. From a main view, `q` exits with the comparison status. During loading, `q` or `Ctrl+C` cancels the comparison.
+- Press `?` for help. From a main view, `q` exits with the comparison status. During loading, `q` or `Ctrl+C` cancels the comparison. See the [interactive comparison keys](docs/tui.md#compare-two-images).
 
 ---
 
@@ -615,7 +625,7 @@ LayerX Image Inspector is an open-source command-line tool that opens a containe
 
 ### Which container engines does LayerX support?
 
-Docker and Podman today, with more engines planned. Any daemon exposing the Docker Engine REST API works out of the box (LayerX negotiates the API version, so it doesn't break on engine upgrades). You can also skip the daemon entirely and point LayerX at a `docker save` or OCI-layout archive on disk.
+LayerX supports Docker and Podman and negotiates the API version with the engine. Some features, including [platform-specific exports](#multi-platform-images---platform), require a recent API. You can also open a `docker save` or OCI-layout archive without a daemon.
 
 ### Do I need Docker installed to use LayerX?
 
@@ -683,7 +693,7 @@ Design rules: `image/` has zero imports from `tui/`, `ci/`, or `config/`. TUI an
 
 | Concern  | Choice                                                                                         |
 |----------|------------------------------------------------------------------------------------------------|
-| Language | Go 1.27.3+                                                                                       |
+| Language | Go 1.27.5+                                                                                       |
 | CLI      | [cobra](https://github.com/spf13/cobra)                                                        |
 | TUI      | [bubbletea v2](https://github.com/charmbracelet/bubbletea) + [lipgloss v2](https://github.com/charmbracelet/lipgloss) + [bubbles v2](https://github.com/charmbracelet/bubbles) |
 | Engine   | [moby/moby client](https://github.com/moby/moby) (Docker + Podman via Docker Engine API)       |

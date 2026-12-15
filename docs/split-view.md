@@ -86,7 +86,8 @@ layers remain in the image even after a later step deletes their files.
 
 The split follows one selected layer. It has no selector for comparing two
 arbitrary layers. To compare separate builds or releases, use
-`layerx compare OLD NEW`; see [Compare two images](../README.md#compare-two-images).
+`layerx compare -i OLD NEW` to [browse changes interactively](tui.md#compare-two-images)
+or `layerx compare OLD NEW` for a [report](../README.md#compare-two-images).
 
 ---
 
