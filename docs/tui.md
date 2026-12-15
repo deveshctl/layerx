@@ -7,7 +7,31 @@ layerx nginx:stable
 layerx ./build/app.tar
 ```
 
+## Compare two images
+
+Run `layerx compare -i OLD NEW` in a terminal. Each input can be an image
+reference or a saved archive. Start in Overview and press `Enter` on a
+directory to see which files contributed to its size change.
+
+| Key | In interactive comparison |
+|-----|---------------------------|
+| `1` / `2` / `3` | Open Layers, Files across all directories, or Overview |
+| `Tab` | Cycle views while keeping the directory scope |
+| `c` / `w` | Review checks in Overview or Layers, or inspect waste in Overview |
+| `/` / `s` / `m` | Search file paths, change ranking, or toggle metadata |
+| `Enter` / `d` | Open file details or compare text |
+| `p` | Compare an exact path in Files, including same-size edits missing from the list |
+| `1` / `2` / `3` / `4` inside a file | Switch between Diff, Before, After, and Details |
+| `n` / `N` | Jump to the next or previous change in a diff |
+| `Esc` / `?` | Go back or open the comparison guide |
+
+From a main view, `q` exits with the comparison status. Use the
+[comparison guide](size-budgets.md#read-the-comparison) for text limits,
+budget checks and report formats.
+
 ## Read the screen
+
+When you open a single image, the panels follow the selected layer.
 
 - **Layers** lists Dockerfile commands. `#1` is the first layer; the visible
   layer numbers and `L1` origin labels are one-based. JSON layer indices stay
@@ -98,6 +122,8 @@ Choose one of eight [themes](theming.md), or enable `transparent_background`
 in `.layerx.yaml` to use your terminal background.
 
 ## Keybindings
+
+These shortcuts apply when inspecting a single image.
 
 | Key         | Action                                                       |
 |-------------|--------------------------------------------------------------|

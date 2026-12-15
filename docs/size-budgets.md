@@ -127,7 +127,9 @@ size, ownership and available origin-layer information without requiring a
 text diff. Metadata can be scrolled with the normal navigation keys.
 Files over the limits, including files with 10,000 lines, show an explanation
 and metadata instead of a truncated diff. Press `l` from a metadata-only detail view to jump to its origin
-layer. The origin layer is provenance, not proof of the cause of growth.
+layer. Details show where the file was introduced and, if a later write
+is known, where it was last written. The origin shortcut goes to the
+introduction layer even when another layer supplied the current contents.
 
 Text inspection accepts regular UTF-8 files up to 5 MiB per side, with at most
 1,500 lines and 4,096 bytes per line. Replaced lines align side by side; narrow

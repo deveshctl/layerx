@@ -105,26 +105,33 @@ on the workflow log — no extra plumbing required.
 
 ### Caching the binary
 
-The `.deb` install is fast on a warm runner cache; if your runner doesn't
-cache APT downloads, pin a version and cache the unpacked binary directly:
+On an Ubuntu amd64 runner, replace the install step above with these steps.
+They unpack the pinned Debian package into a user-owned directory and add
+the binary to `PATH` on both cache hits and misses.
 
 ```yaml
+      - name: Select LayerX version
+        run: echo "LAYERX_VERSION=v1.6.4" >> "$GITHUB_ENV"
+
       - name: Cache layerx
         id: cache-layerx
         uses: actions/cache@v6
         with:
-          path: /usr/local/bin/layerx
-          key: layerx-${{ runner.os }}-v1.5.0
+          path: ~/.cache/layerx-cli/usr/bin/layerx
+          key: layerx-${{ runner.os }}-${{ runner.arch }}-${{ env.LAYERX_VERSION }}
 
       - name: Install layerx
         if: steps.cache-layerx.outputs.cache-hit != 'true'
         run: |
-          curl -LO https://github.com/deveshctl/layerx/releases/download/v1.5.0/layerx_linux_amd64.deb
-          sudo dpkg -i layerx_linux_amd64.deb
+          curl -fL "https://github.com/deveshctl/layerx/releases/download/${LAYERX_VERSION}/layerx_linux_amd64.deb" -o "$RUNNER_TEMP/layerx.deb"
+          mkdir -p "$HOME/.cache/layerx-cli"
+          dpkg-deb -x "$RUNNER_TEMP/layerx.deb" "$HOME/.cache/layerx-cli"
+
+      - name: Add layerx to PATH
+        run: echo "$HOME/.cache/layerx-cli/usr/bin" >> "$GITHUB_PATH"
 ```
 
-Pin to a specific version (`v1.5.0` here) so a tagged release upgrade is a
-deliberate change, not an accidental green-to-red regression.
+Change `LAYERX_VERSION` to upgrade the binary and rotate the cache key together.
 
 ---
 
@@ -138,7 +145,7 @@ stages:
 
 variables:
   IMAGE: "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
-  LAYERX_VERSION: "v1.5.0"
+  LAYERX_VERSION: "v1.6.4"
 
 build:
   stage: build
@@ -159,7 +166,7 @@ layerx:
   needs: [build]
   before_script:
     - apt-get update -qq && apt-get install -y -qq curl
-    - curl -LO "https://github.com/deveshctl/layerx/releases/download/$LAYERX_VERSION/layerx_linux_amd64.deb"
+    - curl -fLO "https://github.com/deveshctl/layerx/releases/download/$LAYERX_VERSION/layerx_linux_amd64.deb"
     - dpkg -i layerx_linux_amd64.deb
   script:
     - layerx ci ./image.tar
@@ -282,12 +289,11 @@ silently let bad images through if you only watch for `1`.
 ## Tips
 
 - **Pin the version.** `releases/latest/download` is convenient for
-  exploration; pin a tag (`v1.5.0` or whatever your latest release is)
+  exploration. Pin a release tag
   before you put it on a protected branch. Tooling that gates merges
   should never auto-upgrade.
-- **Cache the binary.** A few hundred KB to download, but every PR pays
-  the cost. Cache on the binary path with the version in the cache key
-  and the install step becomes idempotent.
+- **Cache the binary.** Include the version and runner architecture in
+  the cache key. See [Caching the binary](#caching-the-binary).
 - **Save once, scan once.** If your pipeline already produces a
   `docker save` tarball for security scanning or signing, hand the same
   artifact to `layerx ci` — no second pull, no daemon.
